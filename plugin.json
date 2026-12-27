@@ -1,0 +1,18 @@
+{
+  "name": "chat-folders",
+  "displayName": "聊天文件夹",
+  "version": "1.0.0",
+  "description": "纯聊天分类文件夹侧边栏插件：不改对话标题、不动工作区和权限、不强制归档，支持自定义文件夹折叠、拖拽归类、实时搜索与一键切换对话。",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Glint",
+    "url": "https://github.com/GlintComely"
+  },
+  "homepage": "https://github.com/GlintComely/antigravity-chat-folders",
+  "repository": "https://github.com/GlintComely/antigravity-chat-folders",
+  "suggestedPrompts": [
+    "打开聊天文件夹侧边栏面板",
+    "检查聊天文件夹的数据备份路径",
+    "说明如何新增和拖拽管理聊天文件夹"
+  ]
+}
