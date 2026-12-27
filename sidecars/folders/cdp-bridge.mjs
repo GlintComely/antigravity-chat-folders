@@ -320,6 +320,10 @@ export function buildInjectedClientScript(initialSnapshot) {
       ':has(> [data-testid="conversation-list-sidebar"]) { display: flex !important; flex-direction: column !important; }',
       ':has(> [data-testid="conversation-list-sidebar"]) > :not([data-testid="conversation-list-sidebar"]) { flex-shrink: 0 !important; }',
       '[data-testid="conversation-list-sidebar"] { flex: 1 1 0% !important; min-height: 0 !important; height: auto !important; overscroll-behavior: auto !important; }',
+      /* Synchronously override virtualizer inline height/transform so scrolling NEVER clamps or bounces */
+      '[data-cf-container="1"] { height: var(--cf-height) !important; min-height: var(--cf-height) !important; }',
+      '[data-cf-modified="1"] { transform: var(--cf-transform) !important; padding-left: var(--cf-pad, 0px) !important; box-sizing: border-box !important; }',
+      '[data-cf-hidden="1"] { display: none !important; }',
       /* New Conversation No-Project folder picker */
       '.cf-nc-trigger { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px 0 7px; margin-left: 2px; border: none; border-radius: 999px; background: transparent; color: var(--cf-muted); font: 400 13.5px/1 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; cursor: pointer; user-select: none; max-width: 196px; flex-shrink: 0; transition: background 100ms ease, color 100ms ease; }',
       '.cf-nc-trigger:hover, .cf-nc-trigger.is-open { background: var(--cf-hover); color: var(--cf-text); }',
@@ -892,32 +896,61 @@ export function buildInjectedClientScript(initialSnapshot) {
 
   function clearSidebarGrouping() {
     document.querySelectorAll('.cf-sb-header').forEach((n) => n.remove());
-    document.querySelectorAll('[data-cf-modified="1"]').forEach((row) => {
-      if (row.dataset.cfOrigTransform !== undefined) {
-        row.style.transform = row.dataset.cfOrigTransform;
-        delete row.dataset.cfOrigTransform;
-      }
-      row.style.display = row.dataset.cfOrigDisplay || '';
-      delete row.dataset.cfOrigDisplay;
-      row.style.paddingLeft = row.dataset.cfOrigPaddingLeft || '';
-      delete row.dataset.cfOrigPaddingLeft;
-      row.style.boxSizing = row.dataset.cfOrigBoxSizing || '';
-      delete row.dataset.cfOrigBoxSizing;
-      delete row.dataset.cfExpectedTransform;
+    document.querySelectorAll('[data-cf-modified="1"], [data-cf-hidden="1"]').forEach((row) => {
+      row.style.removeProperty('--cf-transform');
+      row.style.removeProperty('--cf-pad');
+      delete row.dataset.cfHidden;
       delete row.dataset.cfModified;
     });
     document.querySelectorAll('[data-cf-container="1"]').forEach((c) => {
-      if (c.dataset.cfOrigHeight !== undefined) {
-        c.style.height = c.dataset.cfOrigHeight;
-        delete c.dataset.cfOrigHeight;
-      }
-      delete c.dataset.cfExpectedHeight;
+      c.style.removeProperty('--cf-height');
       delete c.dataset.cfLastFolderBottomY;
+      delete c.dataset.cfStandaloneStartY;
       delete c.dataset.cfContainer;
     });
     document.querySelectorAll('[data-cf-header-wrap="1"]').forEach((w) => {
       delete w.dataset.cfHeaderWrap;
     });
+  }
+
+  function computeStandaloneStartY(container, headerWrap) {
+    const hwPos = getComputedStyle(headerWrap).position;
+    if (hwPos !== 'sticky' && headerWrap.style.transform && headerWrap.style.transform.includes('translateY')) {
+      const ty = parseTranslateY(headerWrap.style.transform);
+      container.dataset.cfStandaloneStartY = String(ty);
+      return ty;
+    }
+    const headerIdx = Number(headerWrap.dataset.index);
+    if (Number.isFinite(headerIdx)) {
+      if (headerIdx === 0) {
+        container.dataset.cfStandaloneStartY = '0';
+        return 0;
+      }
+      let maxBottom = -1;
+      let hasImmediatePrev = false;
+      for (const child of container.children) {
+        if (child === headerWrap) continue;
+        if (child.classList?.contains('cf-sb-header') || child.classList?.contains('cf-sb-drop-line')) continue;
+        if (child.dataset?.sidebarSectionId === 'standalone') continue;
+        const ci = Number(child.dataset?.index);
+        if (!Number.isFinite(ci) || ci >= headerIdx) continue;
+        if (ci === headerIdx - 1) hasImmediatePrev = true;
+        const cs = getComputedStyle(child);
+        if (cs.position === 'sticky') {
+          maxBottom = Math.max(maxBottom, Math.round(child.offsetHeight || 24));
+          continue;
+        }
+        if (child.style.transform && child.style.transform.includes('translateY')) {
+          const bottom = parseTranslateY(child.style.transform) + Math.round(child.offsetHeight || child.getBoundingClientRect().height || 0);
+          if (bottom > maxBottom) maxBottom = bottom;
+        }
+      }
+      if (hasImmediatePrev && maxBottom >= 0) {
+        container.dataset.cfStandaloneStartY = String(maxBottom);
+        return maxBottom;
+      }
+    }
+    return Number(container.dataset.cfStandaloneStartY || 0);
   }
 
   function upsertSidebarHeader(container, key, opts) {
@@ -1005,13 +1038,15 @@ export function buildInjectedClientScript(initialSnapshot) {
 
       if (isSectionCollapsed) {
         container.querySelectorAll(':scope > .cf-sb-header').forEach((n) => n.remove());
+        delete container.dataset.cfContainer;
+        container.style.removeProperty('--cf-height');
         return;
       }
 
       rowEls.sort((a, b) => Number(a.dataset.index || 0) - Number(b.dataset.index || 0));
 
-      const startY = parseTranslateY(headerWrap.style.transform);
-      const headerH = headerWrap.getBoundingClientRect().height || 24;
+      const startY = computeStandaloneStartY(container, headerWrap);
+      const headerH = Math.round(headerWrap.offsetHeight || headerWrap.getBoundingClientRect().height || 24);
       let y = startY + headerH + 2;
 
       const assignments = snapshot.assignments || {};
@@ -1033,37 +1068,22 @@ export function buildInjectedClientScript(initialSnapshot) {
         else unclassified.push(row);
       }
 
-      if (!container.dataset.cfContainer) {
-        container.dataset.cfContainer = '1';
-        container.dataset.cfOrigHeight = container.style.height || '';
-      }
-
       const markAndPosition = (row, topY, indentPx) => {
-        if (!row.dataset.cfModified) {
-          row.dataset.cfModified = '1';
-          row.dataset.cfOrigTransform = row.style.transform || '';
-          row.dataset.cfOrigDisplay = row.style.display || '';
-          row.dataset.cfOrigPaddingLeft = row.style.paddingLeft || '';
-          row.dataset.cfOrigBoxSizing = row.style.boxSizing || '';
-        }
+        row.dataset.cfModified = '1';
+        delete row.dataset.cfHidden;
         const targetTransform = 'translateY(' + topY + 'px)';
-        if (row.style.display !== '') row.style.display = '';
-        if (row.style.transform !== targetTransform) row.style.transform = targetTransform;
-        row.dataset.cfExpectedTransform = targetTransform;
-        const padStr = indentPx ? indentPx + 'px' : '';
-        if (row.style.paddingLeft !== padStr) row.style.paddingLeft = padStr;
-        if (row.style.boxSizing !== 'border-box') row.style.boxSizing = 'border-box';
+        if (row.style.getPropertyValue('--cf-transform') !== targetTransform) {
+          row.style.setProperty('--cf-transform', targetTransform);
+        }
+        const padStr = indentPx ? indentPx + 'px' : '0px';
+        if (row.style.getPropertyValue('--cf-pad') !== padStr) {
+          row.style.setProperty('--cf-pad', padStr);
+        }
       };
 
       const hideRow = (row) => {
-        if (!row.dataset.cfModified) {
-          row.dataset.cfModified = '1';
-          row.dataset.cfOrigTransform = row.style.transform || '';
-          row.dataset.cfOrigDisplay = row.style.display || '';
-          row.dataset.cfOrigPaddingLeft = row.style.paddingLeft || '';
-          row.dataset.cfOrigBoxSizing = row.style.boxSizing || '';
-        }
-        if (row.style.display !== 'none') row.style.display = 'none';
+        row.dataset.cfModified = '1';
+        row.dataset.cfHidden = '1';
       };
 
       // Render any pinned standalone rows at top without indent
@@ -1132,9 +1152,9 @@ export function buildInjectedClientScript(initialSnapshot) {
       });
 
       const desiredH = Math.ceil(y + 28) + 'px';
-      container.dataset.cfExpectedHeight = desiredH;
-      if (container.style.height !== desiredH) {
-        container.style.height = desiredH;
+      container.dataset.cfContainer = '1';
+      if (container.style.getPropertyValue('--cf-height') !== desiredH) {
+        container.style.setProperty('--cf-height', desiredH);
       }
     } finally {
       applyingSidebar = false;
@@ -2055,23 +2075,27 @@ export function buildInjectedClientScript(initialSnapshot) {
             continue;
           }
           if (el.dataset?.cfContainer === '1') {
-            if (el.dataset.cfExpectedHeight && el.style.height !== el.dataset.cfExpectedHeight) {
-              needSidebar = true;
-            }
             continue;
           }
           if (el.dataset?.sidebarSectionId === 'standalone') {
-            if (el.dataset.cfModified === '1') {
-              if (el.style.display !== 'none' && el.dataset.cfExpectedTransform && el.style.transform !== el.dataset.cfExpectedTransform) {
-                needSidebar = true;
-              }
-            } else {
+            if (el.dataset.cfModified !== '1') {
               needSidebar = true;
             }
             continue;
           }
-          if (el.dataset?.sectionId === 'standalone' || el.dataset?.cfHeaderWrap === '1') {
+          if (el.dataset?.sectionId === 'standalone') {
             needSidebar = true;
+            continue;
+          }
+          if (el.dataset?.cfHeaderWrap === '1') {
+            const hwPos = getComputedStyle(el).position;
+            if (hwPos !== 'sticky' && el.style.transform && el.style.transform.includes('translateY')) {
+              const ty = parseTranslateY(el.style.transform);
+              const parentC = el.parentElement;
+              if (parentC && String(ty) !== parentC.dataset.cfStandaloneStartY) {
+                needSidebar = true;
+              }
+            }
           }
         }
         continue;

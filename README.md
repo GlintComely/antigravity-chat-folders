@@ -3,7 +3,7 @@
   <h1>🗂️ 聊天文件夹 (chat-folders)</h1>
   <p>专为 <strong>Google Antigravity</strong> 打造的极简<strong>纯聊天分类文件夹</strong>插件 —— 原生侧边栏直接分组，不改标题、不侵入客户端、零 Token 消耗。</p>
   <p>
-    <img src="https://img.shields.io/badge/Version-1.5.0-0077F0?style=flat-square" alt="Version 1.5.0" />
+    <img src="https://img.shields.io/badge/Version-1.5.1-0077F0?style=flat-square" alt="Version 1.5.1" />
     <img src="https://img.shields.io/badge/Antigravity-Sidecar%20UI-3B82F6?style=flat-square" alt="Sidecar UI" />
     <img src="https://img.shields.io/badge/Dependencies-0-10B981?style=flat-square" alt="零依赖" />
     <img src="https://img.shields.io/badge/LLM%20Token-0-6366F1?style=flat-square" alt="零 Token 消耗" />
@@ -141,7 +141,7 @@ git -C ~/.gemini/config/plugins/chat-folders pull --ff-only
 
 ```text
 chat-folders/
-├── plugin.json                # 插件清单（v1.5.0）
+├── plugin.json                # 插件清单（v1.5.1）
 ├── assets/logo.svg            # 自定义矢量图标（亮暗通用）
 ├── sidecars/folders/
 │   ├── package.json
