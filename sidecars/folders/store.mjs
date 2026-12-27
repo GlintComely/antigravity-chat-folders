@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { FOLDER_COLORS, VALID_ICON_IDS } from './icons.mjs';
@@ -144,9 +144,29 @@ export class FolderStore {
   _save() {
     mkdirSync(dirname(this.filePath), { recursive: true });
     const tmp = `${this.filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-    writeFileSync(tmp, JSON.stringify(this._state, null, 2), { encoding: 'utf8', mode: 0o600 });
-    try { chmodSync(tmp, 0o600); } catch { }
-    renameSync(tmp, this.filePath);
+    const payload = JSON.stringify(this._state, null, 2);
+    try {
+      writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600 });
+      try { chmodSync(tmp, 0o600); } catch { }
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          renameSync(tmp, this.filePath);
+          return;
+        } catch (err) {
+          if (attempt === 2 || !['EPERM', 'EACCES', 'EBUSY'].includes(err?.code)) {
+            if (['EPERM', 'EACCES', 'EBUSY'].includes(err?.code)) {
+              copyFileSync(tmp, this.filePath);
+              return;
+            }
+            throw err;
+          }
+        }
+      }
+    } finally {
+      try {
+        if (existsSync(tmp)) unlinkSync(tmp);
+      } catch { }
+    }
   }
 
   getState() {
@@ -258,6 +278,15 @@ export class FolderStore {
 
   setUnclassifiedCollapsed(collapsed) {
     this._state.unclassifiedCollapsed = Boolean(collapsed);
+    this._save();
+  }
+
+  setAllCollapsed(collapsed) {
+    const flag = Boolean(collapsed);
+    for (const f of this._state.folders) {
+      f.collapsed = flag;
+    }
+    this._state.unclassifiedCollapsed = flag;
     this._save();
   }
 

@@ -181,11 +181,7 @@ export function createService(options = {}) {
       return;
     }
     if (action === 'setAllCollapsed') {
-      const collapsed = Boolean(payload.collapsed);
-      for (const f of store.getState().folders) {
-        store.updateFolder(f.id, { collapsed });
-      }
-      store.setUnclassifiedCollapsed(collapsed);
+      store.setAllCollapsed(Boolean(payload.collapsed));
       notifyChanged();
       return;
     }
@@ -286,8 +282,8 @@ async function startWithSidecarSdk(service) {
   service.setOnStateChange((snap) => cdp.pushSnapshot(snap));
 
   return {
-    close: () => {
-      cdp.stop();
+    close: async () => {
+      await cdp.stop();
       return app.close?.();
     },
   };
@@ -410,15 +406,29 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const hasHostPort = Boolean(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT);
 
   if (!forceStandalone && hasHostPort) {
-    startWithSidecarSdk(service).catch((err) => {
-      console.error('[chat-folders] sidecar startup failed:', err);
-      process.exit(1);
-    });
+    startWithSidecarSdk(service)
+      .then((handle) => {
+        let closing = false;
+        const onExit = () => {
+          if (closing) return;
+          closing = true;
+          Promise.resolve(handle.close?.()).finally(() => process.exit(0));
+        };
+        process.on('SIGTERM', onExit);
+        process.on('SIGINT', onExit);
+      })
+      .catch((err) => {
+        console.error('[chat-folders] sidecar startup failed:', err);
+        process.exit(1);
+      });
   } else {
     const portArg = Number(getCliArg('--port') || 0);
     startStandalone(service, Number.isInteger(portArg) && portArg >= 0 ? portArg : 0)
       .then((info) => {
         console.log(`[chat-folders] standalone listening at ${info.url}`);
+        const onExit = () => Promise.resolve(info.close()).finally(() => process.exit(0));
+        process.on('SIGTERM', onExit);
+        process.on('SIGINT', onExit);
       })
       .catch((err) => {
         console.error('[chat-folders] standalone startup failed:', err);

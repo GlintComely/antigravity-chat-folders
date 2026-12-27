@@ -78,6 +78,7 @@ export function buildInjectedClientScript(initialSnapshot) {
       save: '保存',
       create: '创建',
       addBtn: '加入文件夹',
+      addBtnCount: (cnt) => '加入 (' + cnt + ')',
       addChatsTitle: (n) => '添加对话到「' + n + '」',
       searchPlaceholder: '搜索 No Project 对话…',
       noMoreChats: '没有更多可添加对话',
@@ -111,6 +112,7 @@ export function buildInjectedClientScript(initialSnapshot) {
       save: 'Save',
       create: 'Create',
       addBtn: 'Add to folder',
+      addBtnCount: (cnt) => 'Add (' + cnt + ')',
       addChatsTitle: (n) => 'Add chats to "' + n + '"',
       searchPlaceholder: 'Search No Project chats…',
       noMoreChats: 'No more matching chats',
@@ -430,7 +432,7 @@ export function buildInjectedClientScript(initialSnapshot) {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'cf-fm-icon-cell' + (ic.id === pickedIcon ? ' is-selected' : '');
-        b.title = ic.label || ic.id;
+        b.title = detectHostLocale() === 'zh-CN' ? (ic.label || ic.id) : (ic.labelEn || ic.label || ic.id);
         b.appendChild(makeIconSvg(ic.id, c, 19, 1.85));
         b.addEventListener('click', () => {
           pickedIcon = ic.id;
@@ -551,6 +553,7 @@ export function buildInjectedClientScript(initialSnapshot) {
           if (cb.checked) selected.add(c.id);
           else selected.delete(c.id);
           ok.disabled = selected.size === 0;
+          ok.textContent = selected.size > 0 ? t('addBtnCount', selected.size) : t('addBtn');
         });
         row.appendChild(cb);
         const name = document.createElement('span');
@@ -885,7 +888,11 @@ export function buildInjectedClientScript(initialSnapshot) {
         delete c.dataset.cfOrigHeight;
       }
       delete c.dataset.cfExpectedHeight;
+      delete c.dataset.cfLastFolderBottomY;
       delete c.dataset.cfContainer;
+    });
+    document.querySelectorAll('[data-cf-header-wrap="1"]').forEach((w) => {
+      delete w.dataset.cfHeaderWrap;
     });
   }
 
@@ -954,6 +961,7 @@ export function buildInjectedClientScript(initialSnapshot) {
       if (!headerEl || !headerEl.parentElement || !headerEl.parentElement.parentElement) return;
       const headerWrap = headerEl.parentElement;
       const container = headerWrap.parentElement;
+      headerWrap.dataset.cfHeaderWrap = '1';
 
       disableStandaloneChatDrag(container);
 
@@ -1478,6 +1486,7 @@ export function buildInjectedClientScript(initialSnapshot) {
       drag.active = true;
       closeFolderMenu();
       closeSubmenu();
+      try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
       drag.headerEl.classList.add('is-dragging-folder');
       document.body.classList.add('cf-folder-dragging');
       const line = document.createElement('div');
@@ -1639,6 +1648,20 @@ export function buildInjectedClientScript(initialSnapshot) {
     }
   }
 
+  function onWindowBlur() {
+    if (folderDrag) finishFolderDrag(false);
+    closeFolderMenu();
+    closeSubmenu();
+  }
+
+  function onSidebarScroll(e) {
+    const el = e.target;
+    if (el && el.nodeType === 1 && el.getAttribute && el.getAttribute('data-testid') === 'conversation-list-sidebar') {
+      closeFolderMenu();
+      closeSubmenu();
+    }
+  }
+
   function onKeyDown(e) {
     if (e.key === 'Escape') {
       if (folderDrag) finishFolderDrag(false);
@@ -1681,7 +1704,7 @@ export function buildInjectedClientScript(initialSnapshot) {
             }
             continue;
           }
-          if (el.dataset?.sectionId === 'standalone') {
+          if (el.dataset?.sectionId === 'standalone' || el.dataset?.cfHeaderWrap === '1') {
             needSidebar = true;
           }
         }
@@ -1727,6 +1750,8 @@ export function buildInjectedClientScript(initialSnapshot) {
   document.addEventListener('pointercancel', onPointerCancel, true);
   document.addEventListener('dragstart', onDragStartCapture, true);
   document.addEventListener('keydown', onKeyDown, true);
+  document.addEventListener('scroll', onSidebarScroll, true);
+  window.addEventListener('blur', onWindowBlur);
   observer.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ['lang', 'class', 'style'],
@@ -1767,6 +1792,8 @@ export function buildInjectedClientScript(initialSnapshot) {
       document.removeEventListener('pointercancel', onPointerCancel, true);
       document.removeEventListener('dragstart', onDragStartCapture, true);
       document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('scroll', onSidebarScroll, true);
+      window.removeEventListener('blur', onWindowBlur);
       document.querySelectorAll('.cf-nm-wrap').forEach((n) => n.remove());
       clearSidebarGrouping();
       restoreStandaloneChatDrag();
@@ -1794,7 +1821,7 @@ export function startCdpBridge({ getSnapshot, onAction }) {
       return;
     }
 
-    const session = { ws, nextId: 1, ready: false, pending: new Map() };
+    const session = { ws, nextId: 1, ready: false, scriptId: '', pending: new Map() };
     sessions.set(id, session);
 
     const send = (method, params = {}) =>
@@ -1822,6 +1849,14 @@ export function startCdpBridge({ getSnapshot, onAction }) {
         const done = session.pending.get(msg.id);
         session.pending.delete(msg.id);
         done(msg);
+        return;
+      }
+      if (msg.method === 'Page.loadEventFired' && !stopped && session.ready) {
+        try {
+          await send('Runtime.addBinding', { name: BINDING_NAME });
+          const fresh = await getSnapshot();
+          await send('Runtime.evaluate', { expression: buildInjectedClientScript(fresh) });
+        } catch { }
         return;
       }
       if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === BINDING_NAME) {
@@ -1859,7 +1894,8 @@ export function startCdpBridge({ getSnapshot, onAction }) {
 
     const snap = await getSnapshot();
     const script = buildInjectedClientScript(snap);
-    await send('Page.addScriptToEvaluateOnNewDocument', { source: script });
+    const added = await send('Page.addScriptToEvaluateOnNewDocument', { source: script });
+    session.scriptId = added?.result?.identifier || '';
     await send('Runtime.evaluate', { expression: script });
     session.ready = true;
   }
@@ -1909,18 +1945,32 @@ export function startCdpBridge({ getSnapshot, onAction }) {
     }
   }
 
-  function stop() {
+  async function stop() {
     stopped = true;
     if (timer) {
       clearInterval(timer);
       timer = null;
     }
+    const tasks = [];
     for (const s of sessions.values()) {
       if (s.ready && s.send) {
-        s.send('Runtime.evaluate', {
-          expression: 'window.__CHAT_FOLDERS_MENU_BRIDGE__ && window.__CHAT_FOLDERS_MENU_BRIDGE__.dispose();',
-        }).catch(() => { });
+        if (s.scriptId) {
+          tasks.push(s.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: s.scriptId }).catch(() => { }));
+        }
+        tasks.push(
+          s.send('Runtime.evaluate', {
+            expression: 'window.__CHAT_FOLDERS_MENU_BRIDGE__ && window.__CHAT_FOLDERS_MENU_BRIDGE__.dispose();',
+          }).catch(() => { }),
+        );
       }
+    }
+    if (tasks.length > 0) {
+      await Promise.race([
+        Promise.allSettled(tasks),
+        new Promise((r) => setTimeout(r, 250)),
+      ]);
+    }
+    for (const s of sessions.values()) {
       try { s.ws.close(); } catch { }
     }
     sessions.clear();

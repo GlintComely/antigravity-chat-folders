@@ -3,7 +3,7 @@
   "args": ["main.mjs"],
   "restart_policy": "always",
   "display_name": "聊天文件夹",
-  "description": "纯聊天分类文件夹：自定义文件夹折叠、拖拽归类、实时搜索与一键切换对话，不改标题、不动工作区和权限、不强制归档。",
+  "description": "纯聊天分类文件夹：只管理 No Project 对话，支持原生侧边栏折叠分组、拖拽文件夹排序、右键新建与管理文件夹、置顶/归档适配、实时搜索与一键切换；不改标题、不动工作区和权限。",
   "has_web_ui": true,
   "ui_config": {
     "display_name": "聊天文件夹",

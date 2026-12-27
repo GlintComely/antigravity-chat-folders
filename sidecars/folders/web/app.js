@@ -166,39 +166,6 @@
     },
   };
 
-  const ICON_LABELS_EN = {
-    folder: 'Folder',
-    coin: 'Finance',
-    book: 'Reading',
-    cap: 'Study',
-    pencil: 'Writing',
-    nib: 'Design',
-    braces: 'Code',
-    terminal: 'Terminal',
-    music: 'Music',
-    cupcake: 'Food',
-    craft: 'Craft',
-    palette: 'Casual',
-    stethoscope: 'Health',
-    medical: 'Medical',
-    lotus: 'Life',
-    briefcase: 'Work',
-    chart: 'Analytics',
-    kettlebell: 'Fitness',
-    dumbbell: 'Workout',
-    notebook: 'Notes',
-    scale: 'Decisions',
-    'globe-stand': 'Explore',
-    plane: 'Travel',
-    globe: 'Web',
-    wrench: 'Debug',
-    paw: 'Pets',
-    flask: 'Lab',
-    brain: 'AI / Ideas',
-    heart: 'Favorites',
-    plant: 'Daily',
-  };
-
   const UI_ICONS = {
     folder: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z'],
     plus: ['M12 5v14', 'M5 12h14'],
@@ -223,6 +190,7 @@
     query: '',
     folderDrag: null,
     suppressFolderClickUntil: 0,
+    requestSeq: 0,
     toastTimer: null,
     busy: false,
   };
@@ -240,7 +208,7 @@
 
   function iconTitle(ic) {
     if (state.locale === 'zh-CN') return ic.label || ic.id;
-    return ICON_LABELS_EN[ic.id] || ic.label || ic.id;
+    return ic.labelEn || ic.label || ic.id;
   }
 
   function applyStaticChromeLocale() {
@@ -556,14 +524,20 @@
   async function refreshState({ silent = false } = {}) {
     if (state.busy) return;
     state.busy = true;
+    const seq = ++state.requestSeq;
     try {
       const next = await apiGet('/api/state');
+      if (seq !== state.requestSeq) return;
       state.data = next;
       state.lastVersion = next.version || state.lastVersion;
       state.lastFullSyncAt = Date.now();
       render();
       if (!silent) showToast(t('refreshed'));
     } catch (err) {
+      if (!state.data) {
+        const loading = $('loadingState');
+        if (loading) loading.textContent = err.message || t('opFailed');
+      }
       if (!silent) showToast(err.message || t('opFailed'));
     } finally {
       state.busy = false;
@@ -571,12 +545,15 @@
   }
 
   async function mutate(path, body, okMsg) {
+    const seq = ++state.requestSeq;
     try {
       const next = await apiPost(path, body);
-      state.data = next;
-      state.lastVersion = next.version || state.lastVersion;
-      state.lastFullSyncAt = Date.now();
-      render();
+      if (seq === state.requestSeq) {
+        state.data = next;
+        state.lastVersion = next.version || state.lastVersion;
+        state.lastFullSyncAt = Date.now();
+        render();
+      }
       if (okMsg) showToast(okMsg);
       return next;
     } catch (err) {
@@ -1288,6 +1265,7 @@
 
     document.addEventListener('pointerup', () => finishPanelFolderDrag(true));
     document.addEventListener('pointercancel', () => finishPanelFolderDrag(false));
+    window.addEventListener('blur', () => finishPanelFolderDrag(false));
 
     syncTheme();
     new MutationObserver(() => {
