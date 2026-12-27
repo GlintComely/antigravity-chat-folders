@@ -3,7 +3,6 @@
   --bg-elev: var(--color-background-secondary, #ffffff);
   --bg-hover: rgba(15, 23, 42, 0.055);
   --bg-active: rgba(0, 119, 240, 0.11);
-  --bg-drop: rgba(0, 119, 240, 0.09);
   --border: var(--color-border-primary, rgba(15, 23, 42, 0.10));
   --border-strong: rgba(15, 23, 42, 0.18);
   --text: var(--color-text-primary, #111827);
@@ -27,7 +26,6 @@
   --bg-elev: var(--color-background-secondary, #1c1f26);
   --bg-hover: rgba(255, 255, 255, 0.065);
   --bg-active: rgba(96, 165, 250, 0.18);
-  --bg-drop: rgba(96, 165, 250, 0.14);
   --border: var(--color-border-primary, rgba(255, 255, 255, 0.10));
   --border-strong: rgba(255, 255, 255, 0.18);
   --text: var(--color-text-primary, #e5e7eb);
@@ -281,10 +279,19 @@ html, body {
   transition: background 120ms ease, border-color 120ms ease;
 }
 
-.folder-section.is-drop-target {
-  background: var(--bg-drop);
-  border-color: var(--accent);
-  border-style: dashed;
+.folder-section.is-pinned {
+  margin-bottom: 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.folder-section.is-pinned .folder-header {
+  cursor: default;
+}
+
+.folder-section.is-pinned .folder-header:hover {
+  background: transparent;
 }
 
 .folder-section.is-unclassified {
@@ -292,11 +299,6 @@ html, body {
   padding-top: 6px;
   border-top: 1px solid var(--border);
   border-radius: 0 0 var(--radius-md) var(--radius-md);
-}
-
-.folder-section.is-unclassified.is-drop-target {
-  border: 1px dashed var(--accent);
-  border-radius: var(--radius-md);
 }
 
 .folder-header {
@@ -466,8 +468,38 @@ html, body {
   background: var(--bg-active);
 }
 
-.chat-row.is-dragging {
-  opacity: 0.45;
+.chat-pin-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+.chat-pin-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+.chat-pin-icon.is-head {
+  margin: 0 2px 0 4px;
+}
+
+.chat-folder-tag {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  background: var(--bg-hover);
+  padding: 1px 5px;
+  border-radius: 4px;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .chat-dot {

@@ -1,8 +1,8 @@
 {
   "name": "chat-folders",
   "displayName": "聊天文件夹",
-  "version": "1.2.0",
-  "description": "纯聊天分类文件夹插件：只管理 No Project 对话，支持原生侧边栏右键移动、ChatGPT 风格图标与配色个性化、拖拽归类与实时搜索；不改对话标题、不动工作区和权限、不强制归档。",
+  "version": "1.3.0",
+  "description": "纯聊天分类文件夹插件：只管理 No Project 对话，支持原生侧边栏折叠分组与右键管理文件夹、置顶/归档适配、ChatGPT 风格图标与配色个性化及实时搜索；不改对话标题、不动工作区和权限。",
   "logo": "assets/logo.svg",
   "author": {
     "name": "Glint",

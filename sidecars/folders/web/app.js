@@ -77,7 +77,9 @@
       newFolderEllipsis: '新建文件夹…',
       moveBtnHint: '移动到文件夹',
       noMatches: '无匹配对话',
-      folderEmptyHint: '拖入对话、右键侧边栏或点 + 添加',
+      folderEmptyHint: '右键侧边栏对话或点 + 添加',
+      pinnedSection: '已置顶',
+      pinTitle: '已置顶',
       unclassified: '未分类',
       allCategorized: '所有 No Project 对话都已分类',
       scopeFooter: (n) => `仅管理 No Project 对话 · 已跳过 ${n} 条项目对话`,
@@ -154,7 +156,9 @@
       newFolderEllipsis: 'New folder…',
       moveBtnHint: 'Move to folder',
       noMatches: 'No matching chats',
-      folderEmptyHint: 'Drag chats here, right-click sidebar, or click +',
+      folderEmptyHint: 'Right-click chats in sidebar or click +',
+      pinnedSection: 'Pinned',
+      pinTitle: 'Pinned',
       unclassified: 'Unclassified',
       allCategorized: 'All No Project chats are organized',
       scopeFooter: (n) => `No Project only · ${n} project chat${n === 1 ? '' : 's'} skipped`,
@@ -207,6 +211,7 @@
     edit: ['M12 20h9', 'M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z'],
     trash: ['M3 6h18', 'M8 6V4h8v2', 'M19 6l-1 14H6L5 6'],
     move: ['M7 7h11l-3-3', 'M17 17H6l3 3'],
+    pin: ['M12 17v5', 'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z'],
     check: ['M20 6 9 17l-5-5'],
   };
 
@@ -216,7 +221,6 @@
     lastVersion: 0,
     lastFullSyncAt: 0,
     query: '',
-    draggingChatId: '',
     toastTimer: null,
     busy: false,
   };
@@ -926,37 +930,8 @@
     openPopover(anchor, nodes);
   }
 
-  // ---- Drag helpers ----
-  function wireDropZone(zoneEl, targetFolderId, labelName) {
-    zoneEl.addEventListener('dragover', (e) => {
-      if (!state.draggingChatId) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      zoneEl.classList.add('is-drop-target');
-    });
-    zoneEl.addEventListener('dragleave', (e) => {
-      if (!zoneEl.contains(e.relatedTarget)) {
-        zoneEl.classList.remove('is-drop-target');
-      }
-    });
-    zoneEl.addEventListener('drop', async (e) => {
-      e.preventDefault();
-      zoneEl.classList.remove('is-drop-target');
-      const chatId = state.draggingChatId || e.dataTransfer?.getData('text/plain') || '';
-      state.draggingChatId = '';
-      if (!chatId) return;
-      const prevFid = state.data?.assignments?.[chatId] || '';
-      if (prevFid === targetFolderId) return;
-      await mutate(
-        '/api/chat/assign',
-        { chatId, folderId: targetFolderId },
-        targetFolderId ? t('movedTo', labelName) : t('removedToUnclassified'),
-      );
-    });
-  }
-
   // ---- Rendering ----
-  function renderChatRow(chat, activeId) {
+  function renderChatRow(chat, activeId, folderTag) {
     const isActive = Boolean(activeId && chat.id === activeId);
     const isRunning = chat.runState === 'RUN_STATE_RUNNING';
 
@@ -971,32 +946,30 @@
       },
     }, [makeUiIcon('move', 13)]);
 
-    const row = el('div', {
-      className: `chat-row${isActive ? ' is-active' : ''}${isRunning ? ' is-running' : ''}`,
-      draggable: true,
-      title: chat.title,
-      onClick: () => openConversation(chat.id),
-    }, [
+    const rowChildren = [
       el('span', { className: 'chat-dot', 'aria-hidden': 'true' }),
       el('span', { className: 'chat-title', text: chat.title }),
-      moveBtn,
-    ]);
+    ];
 
-    row.addEventListener('dragstart', (e) => {
-      state.draggingChatId = chat.id;
-      row.classList.add('is-dragging');
-      if (e.dataTransfer) {
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', chat.id);
-      }
-    });
-    row.addEventListener('dragend', () => {
-      state.draggingChatId = '';
-      row.classList.remove('is-dragging');
-      document.querySelectorAll('.is-drop-target').forEach((n) => n.classList.remove('is-drop-target'));
-    });
+    if (folderTag) {
+      rowChildren.push(el('span', { className: 'chat-folder-tag', text: folderTag, title: folderTag }));
+    }
 
-    return row;
+    if (chat.pinned) {
+      rowChildren.push(el('span', {
+        className: 'chat-pin-icon',
+        title: t('pinTitle'),
+        'aria-label': t('pinTitle'),
+      }, [makeUiIcon('pin', 12)]));
+    }
+
+    rowChildren.push(moveBtn);
+
+    return el('div', {
+      className: `chat-row${isActive ? ' is-active' : ''}${isRunning ? ' is-running' : ''}${chat.pinned ? ' is-pinned' : ''}`,
+      title: chat.title,
+      onClick: () => openConversation(chat.id),
+    }, rowChildren);
   }
 
   function render() {
@@ -1022,18 +995,42 @@
     const content = $('content');
     content.textContent = '';
 
-    const validFolderIds = new Set(folders.map((f) => f.id));
+    const folderById = new Map(folders.map((f) => [f.id, f]));
+    const pinnedChats = [];
     const grouped = new Map(folders.map((f) => [f.id, []]));
     const unclassified = [];
 
     for (const chat of chats) {
       if (q && !chat.title.toLowerCase().includes(q)) continue;
+      if (chat.pinned) {
+        pinnedChats.push(chat);
+        continue;
+      }
       const fid = assignments[chat.id];
-      if (fid && validFolderIds.has(fid)) {
+      if (fid && folderById.has(fid)) {
         grouped.get(fid).push(chat);
       } else {
         unclassified.push(chat);
       }
+    }
+
+    if (pinnedChats.length > 0) {
+      const pSection = el('section', { className: 'folder-section is-pinned' });
+      pSection.appendChild(
+        el('div', { className: 'folder-header' }, [
+          el('span', { className: 'chat-pin-icon is-head', 'aria-hidden': 'true' }, [makeUiIcon('pin', 12)]),
+          el('span', { className: 'folder-name', text: t('pinnedSection') }),
+          el('span', { className: 'folder-count', text: String(pinnedChats.length) }),
+        ]),
+      );
+      const pBody = el('div', { className: 'folder-body' });
+      for (const chat of pinnedChats) {
+        const fid = assignments[chat.id];
+        const tag = fid && folderById.has(fid) ? folderById.get(fid).name : '';
+        pBody.appendChild(renderChatRow(chat, activeId, tag));
+      }
+      pSection.appendChild(pBody);
+      content.appendChild(pSection);
     }
 
     if (folders.length === 0) {
@@ -1129,7 +1126,6 @@
         section.appendChild(body);
       }
 
-      wireDropZone(section, folder.id, folder.name);
       content.appendChild(section);
     }
 
@@ -1161,7 +1157,6 @@
       }
       uSection.appendChild(uBody);
     }
-    wireDropZone(uSection, '', t('unclassified'));
     content.appendChild(uSection);
 
     if (excludedCount > 0) {
@@ -1235,7 +1230,7 @@
 
     setInterval(async () => {
       if (document.visibilityState !== 'visible') return;
-      if (state.draggingChatId || state.busy) return;
+      if (state.busy) return;
       if (!$('modalBackdrop').classList.contains('hidden')) return;
       if (!$('popover').classList.contains('hidden')) return;
 

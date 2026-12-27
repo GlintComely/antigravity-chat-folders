@@ -53,6 +53,7 @@ export function createService(options = {}) {
       folders: s.folders,
       assignments: s.assignments,
       unclassifiedCollapsed: s.unclassifiedCollapsed,
+      chats: s.cachedChats,
       noProjectChatIds: s.cachedChats.map((c) => c.id),
       projectChatIds: lastProjectChatIds,
       colors: FOLDER_COLORS,
@@ -164,6 +165,11 @@ export function createService(options = {}) {
       }
       return;
     }
+    if (action === 'refresh') {
+      await buildState('');
+      notifyChanged();
+      return;
+    }
     if (action === 'toggleCollapse') {
       store.updateFolder(String(payload.folderId || ''), { collapsed: Boolean(payload.collapsed) });
       notifyChanged();
@@ -179,11 +185,41 @@ export function createService(options = {}) {
       notifyChanged();
       return;
     }
+    if (action === 'addChats') {
+      store.addChatsToFolder(String(payload.folderId || ''), payload.chatIds || []);
+      notifyChanged();
+      return;
+    }
+    if (action === 'createFolder') {
+      store.createFolder(payload.name, payload.color, payload.icon || 'folder');
+      notifyChanged();
+      return;
+    }
     if (action === 'createAndAssign') {
       const folder = store.createFolder(payload.name, payload.color, payload.icon || 'folder');
       if (payload.chatId) {
         store.assignChat(payload.chatId, folder.id);
       }
+      notifyChanged();
+      return;
+    }
+    if (action === 'updateFolder') {
+      store.updateFolder(String(payload.folderId || ''), {
+        name: payload.name,
+        color: payload.color,
+        icon: payload.icon,
+        collapsed: typeof payload.collapsed === 'boolean' ? payload.collapsed : undefined,
+      });
+      notifyChanged();
+      return;
+    }
+    if (action === 'reorderFolders') {
+      store.reorderFolders(payload.orderedIds);
+      notifyChanged();
+      return;
+    }
+    if (action === 'deleteFolder') {
+      store.deleteFolder(String(payload.folderId || ''));
       notifyChanged();
     }
   }

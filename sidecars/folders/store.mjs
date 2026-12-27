@@ -52,6 +52,7 @@ function sanitizeChat(chat) {
     id,
     title: typeof chat.title === 'string' && chat.title.trim() ? chat.title.trim() : id.slice(0, 8),
     projectId: projectId || 'outside-of-project',
+    pinned: Boolean(chat.pinned),
     updateTime: typeof chat.updateTime === 'string' ? chat.updateTime : '',
     runState: typeof chat.runState === 'string' ? chat.runState : 'RUN_STATE_IDLE',
   };

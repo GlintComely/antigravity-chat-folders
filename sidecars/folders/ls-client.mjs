@@ -89,6 +89,7 @@ export async function listLiveConversations(options = {}) {
         id,
         title: pickDisplayTitle(conv),
         projectId: projectId || 'outside-of-project',
+        pinned: Boolean(conv?.annotations?.pinned),
         updateTime: conv?.state?.updateTime || conv?.metadata?.createTime || '',
         runState: conv?.state?.runState || 'RUN_STATE_IDLE',
       });

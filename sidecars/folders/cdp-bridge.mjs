@@ -60,11 +60,30 @@ export function buildInjectedClientScript(initialSnapshot) {
       noFolders: '还没有文件夹',
       removeFromFolder: '移出到「未分类」',
       newAndAssign: '＋ 新建文件夹并放入…',
-      inlineTitle: '新建文件夹并移入此对话',
-      inlinePlaceholder: '输入文件夹名称…',
+      newFolder: '新建文件夹…',
+      editFolder: '编辑文件夹…',
+      addChats: '添加对话…',
+      moveUp: '上移',
+      moveDown: '下移',
+      expand: '展开',
+      collapse: '折叠',
+      deleteFolder: '删除文件夹',
+      editTitle: '编辑文件夹',
+      newTitle: '新建文件夹',
+      namePlaceholder: '输入文件夹名称…',
       back: '返回',
+      cancel: '取消',
+      save: '保存',
       create: '创建',
-      toggleHint: '点击展开/折叠文件夹',
+      addBtn: '加入文件夹',
+      addChatsTitle: (n) => '添加对话到「' + n + '」',
+      searchPlaceholder: '搜索 No Project 对话…',
+      noMoreChats: '没有更多可添加对话',
+      deleteTitle: (n) => '删除「' + n + '」？',
+      deleteDesc: (cnt) => cnt > 0
+        ? '仅删除这个分类夹，里面的 ' + cnt + ' 条对话不会被删除或归档，会自动回到「未分类」。'
+        : '这个文件夹目前是空的，删除后不会影响任何对话。',
+      inlineTitle: '新建文件夹并移入此对话',
     },
     en: {
       moveToFolder: 'Move to folder',
@@ -72,11 +91,30 @@ export function buildInjectedClientScript(initialSnapshot) {
       noFolders: 'No folders yet',
       removeFromFolder: 'Remove from folder',
       newAndAssign: '+ New folder & move…',
-      inlineTitle: 'New folder & move chat',
-      inlinePlaceholder: 'Folder name…',
+      newFolder: 'New folder…',
+      editFolder: 'Edit folder…',
+      addChats: 'Add chats…',
+      moveUp: 'Move up',
+      moveDown: 'Move down',
+      expand: 'Expand',
+      collapse: 'Collapse',
+      deleteFolder: 'Delete folder',
+      editTitle: 'Edit folder',
+      newTitle: 'New folder',
+      namePlaceholder: 'Folder name…',
       back: 'Back',
+      cancel: 'Cancel',
+      save: 'Save',
       create: 'Create',
-      toggleHint: 'Expand / collapse folder',
+      addBtn: 'Add to folder',
+      addChatsTitle: (n) => 'Add chats to "' + n + '"',
+      searchPlaceholder: 'Search No Project chats…',
+      noMoreChats: 'No more matching chats',
+      deleteTitle: (n) => 'Delete "' + n + '"?',
+      deleteDesc: (cnt) => cnt > 0
+        ? 'This only removes the folder. Its ' + cnt + ' chat' + (cnt === 1 ? '' : 's') + ' will stay intact and move back to Unclassified.'
+        : 'This folder is empty. Deleting it will not affect any chats.',
+      inlineTitle: 'New folder & move chat',
     },
   };
 
@@ -84,13 +122,16 @@ export function buildInjectedClientScript(initialSnapshot) {
   let targetChatId = '';
   let targetIsStandalone = false;
   let targetTs = 0;
-  let draggingRowId = '';
   let lastReportedLocale = '';
+  let lastSeenRowCount = -1;
+  let refreshTimer = null;
   let disposed = false;
   let submenuEl = null;
   let submenuTimer = null;
   let pendingAnchor = null;
   let creatingInline = false;
+  let folderMenuEl = null;
+  let modalEl = null;
   let menuRaf = 0;
   let sidebarRaf = 0;
   let applyingSidebar = false;
@@ -106,9 +147,10 @@ export function buildInjectedClientScript(initialSnapshot) {
     return 'en';
   }
 
-  function t(key) {
+  function t(key, ...args) {
     const loc = detectHostLocale();
-    return (STRINGS[loc] || STRINGS.en)[key] || STRINGS.en[key] || key;
+    const val = (STRINGS[loc] || STRINGS.en)[key] ?? STRINGS.en[key] ?? key;
+    return typeof val === 'function' ? val(...args) : val;
   }
 
   function reportLocaleIfChanged() {
@@ -135,10 +177,7 @@ export function buildInjectedClientScript(initialSnapshot) {
     if (!hex || typeof hex !== 'string') return 'rgba(0,119,240,' + alpha + ')';
     const clean = hex.replace('#', '');
     if (clean.length !== 6) return 'rgba(0,119,240,' + alpha + ')';
-    const r = parseInt(clean.slice(0, 2), 16);
-    const g = parseInt(clean.slice(2, 4), 16);
-    const b = parseInt(clean.slice(4, 6), 16);
-    return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
+    return 'rgba(' + parseInt(clean.slice(0, 2), 16) + ',' + parseInt(clean.slice(2, 4), 16) + ',' + parseInt(clean.slice(4, 6), 16) + ',' + alpha + ')';
   }
 
   function displayColor(hex) {
@@ -168,22 +207,22 @@ export function buildInjectedClientScript(initialSnapshot) {
     return svg;
   }
 
-  function makeChevronSvg(collapsed) {
+  function makeUiSvg(paths, size) {
     const svg = document.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('width', '12');
-    svg.setAttribute('height', '12');
+    svg.setAttribute('width', String(size || 13));
+    svg.setAttribute('height', String(size || 13));
     svg.setAttribute('fill', 'none');
     svg.setAttribute('stroke', 'currentColor');
     svg.setAttribute('stroke-width', '2');
     svg.setAttribute('stroke-linecap', 'round');
     svg.setAttribute('stroke-linejoin', 'round');
     svg.style.flexShrink = '0';
-    svg.style.transition = 'transform 120ms ease';
-    svg.style.transform = collapsed ? 'rotate(0deg)' : 'rotate(90deg)';
-    const p = document.createElementNS(SVG_NS, 'path');
-    p.setAttribute('d', 'M9 6l6 6-6 6');
-    svg.appendChild(p);
+    for (const d of paths) {
+      const p = document.createElementNS(SVG_NS, 'path');
+      p.setAttribute('d', d);
+      svg.appendChild(p);
+    }
     return svg;
   }
 
@@ -200,6 +239,20 @@ export function buildInjectedClientScript(initialSnapshot) {
     return badge;
   }
 
+  function applyThemeVars(el) {
+    const dark = detectDark();
+    el.style.setProperty('--cf-bg', dark ? '#1f2229' : '#ffffff');
+    el.style.setProperty('--cf-input-bg', dark ? '#14161a' : '#f8f9fb');
+    el.style.setProperty('--cf-text', dark ? '#e5e7eb' : '#18181b');
+    el.style.setProperty('--cf-muted', dark ? '#9ca3af' : '#71717a');
+    el.style.setProperty('--cf-hover', dark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.055)');
+    el.style.setProperty('--cf-border', dark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.10)');
+    el.style.setProperty('--cf-border-strong', dark ? 'rgba(255,255,255,0.20)' : 'rgba(15,23,42,0.18)');
+    el.style.setProperty('--cf-danger', dark ? '#f87171' : '#ef4444');
+    el.style.setProperty('--cf-danger-bg', dark ? 'rgba(248,113,113,0.14)' : 'rgba(239,68,68,0.10)');
+    el.style.setProperty('--cf-shadow', dark ? '0 12px 32px rgba(0,0,0,0.5), 0 2px 6px rgba(0,0,0,0.35)' : '0 10px 28px rgba(15,23,42,0.14), 0 2px 6px rgba(15,23,42,0.08)');
+  }
+
   function injectStyles() {
     let style = document.getElementById('cf-native-menu-styles');
     if (style) style.remove();
@@ -209,9 +262,12 @@ export function buildInjectedClientScript(initialSnapshot) {
       '.cf-nm-sep { height: 1px; margin: 4px 6px; background: var(--cf-border); }',
       '.cf-nm-item { display: flex; align-items: center; gap: 8px; width: 100%; box-sizing: border-box; padding: 6px 10px; border: none; border-radius: 6px; background: transparent; color: var(--cf-text); font: 400 13px/1.35 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; cursor: pointer; text-align: left; }',
       '.cf-nm-item:hover, .cf-nm-item.is-open { background: var(--cf-hover); }',
+      '.cf-nm-item:disabled { opacity: 0.4; cursor: not-allowed; }',
+      '.cf-nm-item.is-danger { color: var(--cf-danger); }',
+      '.cf-nm-item.is-danger:hover { background: var(--cf-danger-bg); }',
       '.cf-nm-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
       '.cf-nm-meta { font-size: 11px; color: var(--cf-muted); max-width: 78px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
-      '.cf-nm-submenu { position: fixed; z-index: 2147483000; min-width: 196px; max-width: 248px; max-height: 320px; overflow-y: auto; padding: 5px; border-radius: 10px; background: var(--cf-bg); border: 1px solid var(--cf-border); box-shadow: var(--cf-shadow); font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; }',
+      '.cf-nm-submenu { position: fixed; z-index: 2147483000; min-width: 196px; max-width: 248px; max-height: 340px; overflow-y: auto; padding: 5px; border-radius: 10px; background: var(--cf-bg); border: 1px solid var(--cf-border); box-shadow: var(--cf-shadow); font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; }',
       '.cf-nm-badge { width: 20px; height: 20px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }',
       '.cf-nm-head { font-size: 11px; color: var(--cf-muted); padding: 4px 8px 3px; }',
       '.cf-nm-empty { font-size: 11.5px; color: var(--cf-muted); padding: 6px 8px; }',
@@ -221,31 +277,39 @@ export function buildInjectedClientScript(initialSnapshot) {
       '.cf-nm-swatches { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }',
       '.cf-nm-swatch { width: 16px; height: 16px; border-radius: 999px; border: none; padding: 0; cursor: pointer; }',
       '.cf-nm-swatch.is-selected { box-shadow: 0 0 0 2px var(--cf-bg), 0 0 0 3.5px var(--cf-text); }',
-      '.cf-nm-btns { display: flex; justify-content: flex-end; gap: 5px; }',
-      '.cf-nm-btn { border: 1px solid var(--cf-border-strong); background: transparent; color: var(--cf-text); font-size: 11.5px; padding: 3px 9px; border-radius: 6px; cursor: pointer; }',
+      '.cf-nm-btns { display: flex; justify-content: flex-end; gap: 6px; }',
+      '.cf-nm-btn { border: 1px solid var(--cf-border-strong); background: transparent; color: var(--cf-text); font-size: 12px; padding: 5px 11px; border-radius: 7px; cursor: pointer; }',
+      '.cf-nm-btn:hover { background: var(--cf-hover); }',
       '.cf-nm-btn.primary { background: #0077f0; border-color: #0077f0; color: #fff; }',
+      '.cf-nm-btn.danger { background: #ef4444; border-color: #ef4444; color: #fff; }',
       /* Native sidebar folder headers */
-      '.cf-sb-header { position: absolute; top: 0; left: 0; width: 100%; height: 28px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 6px; border-radius: 8px; cursor: pointer; user-select: none; z-index: 5; font: 500 12.5px/1 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; color: var(--cf-text); transition: background 100ms ease, outline-color 100ms ease; }',
+      '.cf-sb-header { position: absolute; top: 0; left: 0; width: 100%; height: 28px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 6px; border-radius: 8px; cursor: pointer; user-select: none; z-index: 15; font: 500 12.5px/1 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; color: var(--cf-text); transition: background 100ms ease; }',
       '.cf-sb-header:hover { background: var(--cf-hover); }',
-      '.cf-sb-header.is-unclassified { height: 26px; color: var(--cf-muted); font-size: 11.5px; font-weight: 500; }',
-      '.cf-sb-header.is-drop-target { background: var(--cf-drop); outline: 1.5px dashed #0077f0; outline-offset: -1.5px; }',
+      '.cf-sb-header.is-unclassified { height: 26px; color: var(--cf-muted); font-size: 11.5px; }',
+      '.cf-sb-chev { display: inline-flex; width: 12px; height: 12px; flex-shrink: 0; transition: transform 120ms ease; transform: rotate(90deg); }',
+      '.cf-sb-header.is-collapsed .cf-sb-chev { transform: rotate(0deg); }',
       '.cf-sb-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
       '.cf-sb-count { font-size: 11px; color: var(--cf-muted); flex-shrink: 0; padding-right: 2px; }',
+      /* Floating editor modal in main window */
+      '.cf-fm-backdrop { position: fixed; inset: 0; z-index: 2147483100; background: rgba(0,0,0,0.34); display: flex; align-items: center; justify-content: center; padding: 16px; font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; }',
+      '.cf-fm-card { width: 100%; max-width: 332px; background: var(--cf-bg); color: var(--cf-text); border: 1px solid var(--cf-border); border-radius: 18px; box-shadow: var(--cf-shadow); padding: 15px; display: flex; flex-direction: column; gap: 12px; }',
+      '.cf-fm-title { margin: 0; font-size: 14px; font-weight: 600; }',
+      '.cf-fm-desc { margin: 0; font-size: 12px; color: var(--cf-muted); line-height: 1.5; }',
+      '.cf-fm-pill { display: flex; align-items: center; gap: 10px; padding: 5px 10px 5px 5px; border: 1px solid var(--cf-border); border-radius: 999px; background: var(--cf-input-bg); }',
+      '.cf-fm-pill-input { flex: 1; min-width: 0; border: none; background: transparent; color: var(--cf-text); font-size: 13.5px; font-weight: 500; outline: none; padding: 4px 2px; }',
+      '.cf-fm-swatch-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; justify-items: center; }',
+      '.cf-fm-swatch { width: 24px; height: 24px; border-radius: 999px; border: none; padding: 0; cursor: pointer; }',
+      '.cf-fm-swatch.is-selected { box-shadow: 0 0 0 3px var(--cf-bg), 0 0 0 5.5px var(--cf-hover); outline: 2px solid var(--cf-border-strong); outline-offset: 2px; }',
+      '.cf-fm-icon-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 3px; }',
+      '.cf-fm-icon-cell { border: none; background: transparent; aspect-ratio: 1 / 1; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }',
+      '.cf-fm-icon-cell:hover, .cf-fm-icon-cell.is-selected { background: var(--cf-hover); }',
+      '.cf-fm-picker-list { max-height: 240px; overflow-y: auto; border: 1px solid var(--cf-border); border-radius: 8px; padding: 4px; display: flex; flex-direction: column; gap: 2px; }',
+      '.cf-fm-picker-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 12px; }',
+      '.cf-fm-picker-item:hover { background: var(--cf-hover); }',
+      '.cf-fm-picker-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+      '.cf-fm-picker-tag { font-size: 10.5px; color: var(--cf-muted); background: var(--cf-hover); padding: 1px 5px; border-radius: 4px; max-width: 78px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
     ].join('\\n');
     document.head.appendChild(style);
-  }
-
-  function applyThemeVars(el) {
-    const dark = detectDark();
-    el.style.setProperty('--cf-bg', dark ? '#1f2229' : '#ffffff');
-    el.style.setProperty('--cf-input-bg', dark ? '#14161a' : '#f8f9fb');
-    el.style.setProperty('--cf-text', dark ? '#e5e7eb' : '#18181b');
-    el.style.setProperty('--cf-muted', dark ? '#9ca3af' : '#71717a');
-    el.style.setProperty('--cf-hover', dark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.055)');
-    el.style.setProperty('--cf-drop', dark ? 'rgba(96,165,250,0.16)' : 'rgba(0,119,240,0.10)');
-    el.style.setProperty('--cf-border', dark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.10)');
-    el.style.setProperty('--cf-border-strong', dark ? 'rgba(255,255,255,0.20)' : 'rgba(15,23,42,0.18)');
-    el.style.setProperty('--cf-shadow', dark ? '0 12px 32px rgba(0,0,0,0.5), 0 2px 6px rgba(0,0,0,0.35)' : '0 10px 28px rgba(15,23,42,0.14), 0 2px 6px rgba(15,23,42,0.08)');
   }
 
   function callHost(action, payload) {
@@ -257,7 +321,431 @@ export function buildInjectedClientScript(initialSnapshot) {
     } catch {}
   }
 
-  // ---- Native Sidebar Folder Grouping ----
+  function scheduleHostRefresh() {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => {
+      callHost('refresh', {});
+    }, 350);
+  }
+
+  // ---- Floating Folder Modals (for right-clicking a sidebar folder) ----
+  function closeFolderModal() {
+    if (modalEl) {
+      modalEl.remove();
+      modalEl = null;
+    }
+  }
+
+  function closeFolderMenu() {
+    if (folderMenuEl) {
+      folderMenuEl.remove();
+      folderMenuEl = null;
+    }
+  }
+
+  function openFolderEditorModal(existing) {
+    closeFolderMenu();
+    closeFolderModal();
+    const colors = snapshot.colors || ['#1f2937', '#ef4444', '#c2410c', '#9a6b00', '#0f7b3a', '#0077f0', '#7c3aed', '#c44d82'];
+    const icons = snapshot.icons || [];
+    let pickedColor = existing ? existing.color : colors[((snapshot.folders || []).length + 5) % colors.length];
+    let pickedIcon = existing ? (existing.icon || 'folder') : 'folder';
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'cf-fm-backdrop';
+    applyThemeVars(backdrop);
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) closeFolderModal();
+    });
+
+    const card = document.createElement('div');
+    card.className = 'cf-fm-card';
+    card.addEventListener('click', (e) => e.stopPropagation());
+    card.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    const title = document.createElement('h3');
+    title.className = 'cf-fm-title';
+    title.textContent = existing ? t('editTitle') : t('newTitle');
+    card.appendChild(title);
+
+    const pill = document.createElement('div');
+    pill.className = 'cf-fm-pill';
+    const previewWrap = document.createElement('span');
+    const drawPreview = () => {
+      previewWrap.textContent = '';
+      previewWrap.appendChild(makeBadge(pickedIcon, pickedColor, 36));
+    };
+    drawPreview();
+    pill.appendChild(previewWrap);
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'cf-fm-pill-input';
+    input.maxLength = 48;
+    input.placeholder = t('namePlaceholder');
+    input.value = existing ? existing.name : '';
+    pill.appendChild(input);
+    card.appendChild(pill);
+
+    const swGrid = document.createElement('div');
+    swGrid.className = 'cf-fm-swatch-grid';
+    const icGrid = document.createElement('div');
+    icGrid.className = 'cf-fm-icon-grid';
+
+    const drawSwatches = () => {
+      swGrid.textContent = '';
+      for (const hex of colors) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'cf-fm-swatch' + (hex.toLowerCase() === pickedColor.toLowerCase() ? ' is-selected' : '');
+        b.style.backgroundColor = displayColor(hex);
+        b.addEventListener('click', () => {
+          pickedColor = hex;
+          drawPreview();
+          drawSwatches();
+          drawIcons();
+        });
+        swGrid.appendChild(b);
+      }
+    };
+
+    const drawIcons = () => {
+      icGrid.textContent = '';
+      const c = displayColor(pickedColor);
+      for (const ic of icons) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'cf-fm-icon-cell' + (ic.id === pickedIcon ? ' is-selected' : '');
+        b.title = ic.label || ic.id;
+        b.appendChild(makeIconSvg(ic.id, c, 19, 1.85));
+        b.addEventListener('click', () => {
+          pickedIcon = ic.id;
+          drawPreview();
+          drawIcons();
+        });
+        icGrid.appendChild(b);
+      }
+    };
+
+    drawSwatches();
+    drawIcons();
+    card.appendChild(swGrid);
+    card.appendChild(icGrid);
+
+    const submit = () => {
+      const name = input.value.trim();
+      if (!name) { input.focus(); return; }
+      if (existing) {
+        existing.name = name;
+        existing.color = pickedColor;
+        existing.icon = pickedIcon;
+        applySidebarGrouping();
+        callHost('updateFolder', { folderId: existing.id, name, color: pickedColor, icon: pickedIcon });
+      } else {
+        callHost('createFolder', { name, color: pickedColor, icon: pickedIcon });
+      }
+      closeFolderModal();
+    };
+
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.isComposing) return;
+      if (e.key === 'Enter') { e.preventDefault(); submit(); }
+      else if (e.key === 'Escape') closeFolderModal();
+    });
+
+    const foot = document.createElement('div');
+    foot.className = 'cf-nm-btns';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'cf-nm-btn';
+    cancel.textContent = t('cancel');
+    cancel.addEventListener('click', closeFolderModal);
+    const ok = document.createElement('button');
+    ok.type = 'button';
+    ok.className = 'cf-nm-btn primary';
+    ok.textContent = existing ? t('save') : t('create');
+    ok.addEventListener('click', submit);
+    foot.appendChild(cancel);
+    foot.appendChild(ok);
+    card.appendChild(foot);
+
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+    modalEl = backdrop;
+    setTimeout(() => { input.focus(); input.select(); }, 0);
+  }
+
+  function openAddChatsFloatingModal(folder) {
+    closeFolderMenu();
+    closeFolderModal();
+    const chats = snapshot.chats || [];
+    const assignments = snapshot.assignments || {};
+    const fNameById = new Map((snapshot.folders || []).map((f) => [f.id, f.name]));
+    const selected = new Set();
+    let q = '';
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'cf-fm-backdrop';
+    applyThemeVars(backdrop);
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeFolderModal(); });
+
+    const card = document.createElement('div');
+    card.className = 'cf-fm-card';
+    card.addEventListener('click', (e) => e.stopPropagation());
+    card.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    const title = document.createElement('h3');
+    title.className = 'cf-fm-title';
+    title.textContent = t('addChatsTitle', folder.name);
+    card.appendChild(title);
+
+    const search = document.createElement('input');
+    search.type = 'text';
+    search.className = 'cf-nm-input';
+    search.placeholder = t('searchPlaceholder');
+    card.appendChild(search);
+
+    const list = document.createElement('div');
+    list.className = 'cf-fm-picker-list';
+    card.appendChild(list);
+
+    const ok = document.createElement('button');
+    ok.type = 'button';
+    ok.className = 'cf-nm-btn primary';
+    ok.textContent = t('addBtn');
+    ok.disabled = true;
+
+    const renderList = () => {
+      list.textContent = '';
+      const ql = q.trim().toLowerCase();
+      const candidates = chats.filter((c) => assignments[c.id] !== folder.id && (!ql || (c.title || '').toLowerCase().includes(ql)));
+      if (!candidates.length) {
+        const empty = document.createElement('div');
+        empty.className = 'cf-nm-empty';
+        empty.textContent = t('noMoreChats');
+        list.appendChild(empty);
+        return;
+      }
+      for (const c of candidates) {
+        const row = document.createElement('label');
+        row.className = 'cf-fm-picker-item';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = selected.has(c.id);
+        cb.addEventListener('change', () => {
+          if (cb.checked) selected.add(c.id);
+          else selected.delete(c.id);
+          ok.disabled = selected.size === 0;
+        });
+        row.appendChild(cb);
+        const name = document.createElement('span');
+        name.className = 'cf-fm-picker-title';
+        name.textContent = c.title || c.id.slice(0, 8);
+        row.appendChild(name);
+        const curFid = assignments[c.id];
+        if (curFid && fNameById.has(curFid)) {
+          const tag = document.createElement('span');
+          tag.className = 'cf-fm-picker-tag';
+          tag.textContent = fNameById.get(curFid);
+          row.appendChild(tag);
+        }
+        list.appendChild(row);
+      }
+    };
+
+    search.addEventListener('input', () => { q = search.value; renderList(); });
+    search.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') closeFolderModal(); });
+    renderList();
+
+    const foot = document.createElement('div');
+    foot.className = 'cf-nm-btns';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'cf-nm-btn';
+    cancel.textContent = t('cancel');
+    cancel.addEventListener('click', closeFolderModal);
+    ok.addEventListener('click', () => {
+      if (!selected.size) return;
+      const ids = Array.from(selected);
+      snapshot.assignments = snapshot.assignments || {};
+      for (const id of ids) snapshot.assignments[id] = folder.id;
+      applySidebarGrouping();
+      callHost('addChats', { folderId: folder.id, chatIds: ids });
+      closeFolderModal();
+    });
+    foot.appendChild(cancel);
+    foot.appendChild(ok);
+    card.appendChild(foot);
+
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+    modalEl = backdrop;
+    setTimeout(() => search.focus(), 0);
+  }
+
+  function openDeleteFolderConfirm(folder) {
+    closeFolderMenu();
+    closeFolderModal();
+    const hasChats = Array.isArray(snapshot.chats);
+    const activeIds = hasChats ? new Set(snapshot.chats.map((c) => c.id)) : null;
+    const visibleCount = Object.entries(snapshot.assignments || {})
+      .filter(([cid, fid]) => fid === folder.id && (!activeIds || activeIds.has(cid))).length;
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'cf-fm-backdrop';
+    applyThemeVars(backdrop);
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeFolderModal(); });
+
+    const card = document.createElement('div');
+    card.className = 'cf-fm-card';
+    card.addEventListener('click', (e) => e.stopPropagation());
+    card.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    const title = document.createElement('h3');
+    title.className = 'cf-fm-title';
+    title.textContent = t('deleteTitle', folder.name);
+    card.appendChild(title);
+
+    const desc = document.createElement('p');
+    desc.className = 'cf-fm-desc';
+    desc.textContent = t('deleteDesc', visibleCount);
+    card.appendChild(desc);
+
+    const foot = document.createElement('div');
+    foot.className = 'cf-nm-btns';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'cf-nm-btn';
+    cancel.textContent = t('cancel');
+    cancel.addEventListener('click', closeFolderModal);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'cf-nm-btn danger';
+    del.textContent = t('deleteFolder');
+    del.addEventListener('click', () => {
+      snapshot.folders = (snapshot.folders || []).filter((x) => x.id !== folder.id);
+      for (const [k, v] of Object.entries(snapshot.assignments || {})) {
+        if (v === folder.id) delete snapshot.assignments[k];
+      }
+      applySidebarGrouping();
+      callHost('deleteFolder', { folderId: folder.id });
+      closeFolderModal();
+    });
+    foot.appendChild(cancel);
+    foot.appendChild(del);
+    card.appendChild(foot);
+
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+    modalEl = backdrop;
+  }
+
+  function openFolderContextMenu(clientX, clientY, folderId, isUnclassified) {
+    closeSubmenu();
+    closeFolderMenu();
+
+    const menu = document.createElement('div');
+    menu.className = 'cf-nm-submenu';
+    applyThemeVars(menu);
+    menu.addEventListener('pointerdown', (e) => e.stopPropagation());
+    menu.addEventListener('click', (e) => e.stopPropagation());
+
+    const addItem = (label, onClick, { disabled = false, danger = false, badge = null } = {}) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cf-nm-item' + (danger ? ' is-danger' : '');
+      btn.disabled = disabled;
+      if (badge) btn.appendChild(badge);
+      const span = document.createElement('span');
+      span.className = 'cf-nm-label';
+      span.textContent = label;
+      btn.appendChild(span);
+      btn.addEventListener('click', () => {
+        closeFolderMenu();
+        onClick();
+      });
+      menu.appendChild(btn);
+    };
+
+    const addSep = () => {
+      const s = document.createElement('div');
+      s.className = 'cf-nm-sep';
+      menu.appendChild(s);
+    };
+
+    if (isUnclassified) {
+      addItem(snapshot.unclassifiedCollapsed ? t('expand') : t('collapse'), () => {
+        const next = !snapshot.unclassifiedCollapsed;
+        snapshot.unclassifiedCollapsed = next;
+        applySidebarGrouping();
+        callHost('toggleUnclassified', { collapsed: next });
+      });
+      addSep();
+      addItem(t('newFolder'), () => openFolderEditorModal(null));
+    } else {
+      const folders = snapshot.folders || [];
+      const idx = folders.findIndex((f) => f.id === folderId);
+      const folder = idx >= 0 ? folders[idx] : null;
+      if (!folder) return;
+
+      const head = document.createElement('div');
+      head.className = 'cf-nm-head';
+      head.style.display = 'flex';
+      head.style.alignItems = 'center';
+      head.style.gap = '6px';
+      head.appendChild(makeBadge(folder.icon || 'folder', folder.color, 18));
+      const hName = document.createElement('span');
+      hName.textContent = folder.name;
+      hName.style.fontWeight = '600';
+      hName.style.color = 'var(--cf-text)';
+      head.appendChild(hName);
+      menu.appendChild(head);
+      addSep();
+
+      addItem(t('editFolder'), () => openFolderEditorModal(folder));
+      addItem(t('addChats'), () => openAddChatsFloatingModal(folder));
+      addItem(folder.collapsed ? t('expand') : t('collapse'), () => {
+        const next = !folder.collapsed;
+        folder.collapsed = next;
+        applySidebarGrouping();
+        callHost('toggleCollapse', { folderId: folder.id, collapsed: next });
+      });
+
+      if (folders.length > 1) {
+        addSep();
+        const moveFolder = (delta) => {
+          const ids = folders.map((f) => f.id);
+          const target = idx + delta;
+          if (target < 0 || target >= ids.length) return;
+          const [it] = ids.splice(idx, 1);
+          ids.splice(target, 0, it);
+          const byId = new Map(folders.map((f) => [f.id, f]));
+          snapshot.folders = ids.map((id) => byId.get(id)).filter(Boolean);
+          applySidebarGrouping();
+          callHost('reorderFolders', { orderedIds: ids });
+        };
+        addItem(t('moveUp'), () => moveFolder(-1), { disabled: idx <= 0 });
+        addItem(t('moveDown'), () => moveFolder(1), { disabled: idx >= folders.length - 1 });
+      }
+
+      addSep();
+      addItem(t('newFolder'), () => openFolderEditorModal(null));
+      addItem(t('deleteFolder'), () => openDeleteFolderConfirm(folder), { danger: true });
+    }
+
+    document.body.appendChild(menu);
+    const mr = menu.getBoundingClientRect();
+    let left = clientX;
+    let top = clientY;
+    if (left + mr.width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - mr.width - 8);
+    if (top + mr.height > window.innerHeight - 8) top = Math.max(8, window.innerHeight - mr.height - 8);
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+    folderMenuEl = menu;
+  }
+
+  // ---- Native Sidebar Folder Grouping (in-place node reuse + Pin/Archive aware) ----
   function parseTranslateY(transformStr) {
     const m = String(transformStr || '').match(/translateY\\(\\s*(-?[\\d.]+)px\\s*\\)/i);
     return m ? parseFloat(m[1]) : 0;
@@ -289,71 +777,59 @@ export function buildInjectedClientScript(initialSnapshot) {
     });
   }
 
-  function buildSidebarHeader(key, { name, icon, color, count, collapsed, isUnclassified, folderId }) {
-    const el = document.createElement('div');
-    el.className = 'cf-sb-header' + (isUnclassified ? ' is-unclassified' : '');
-    el.dataset.cfKey = key;
-    if (folderId) el.dataset.cfFolderId = folderId;
-    el.title = t('toggleHint');
-    applyThemeVars(el);
+  function upsertSidebarHeader(container, key, opts) {
+    let el = Array.from(container.querySelectorAll(':scope > .cf-sb-header')).find((n) => n.dataset.cfKey === key);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'cf-sb-header' + (opts.isUnclassified ? ' is-unclassified' : '');
+      el.dataset.cfKey = key;
+      const chev = document.createElement('span');
+      chev.className = 'cf-sb-chev';
+      chev.appendChild(makeUiSvg(['M9 6l6 6-6 6'], 12));
+      el.appendChild(chev);
 
-    el.appendChild(makeChevronSvg(collapsed));
-    if (!isUnclassified) {
-      el.appendChild(makeBadge(icon || 'folder', color, 18));
+      if (!opts.isUnclassified) {
+        const badgeHost = document.createElement('span');
+        badgeHost.className = 'cf-sb-badge-host';
+        badgeHost.style.display = 'inline-flex';
+        el.appendChild(badgeHost);
+      }
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'cf-sb-name';
+      el.appendChild(nameEl);
+
+      const cntEl = document.createElement('span');
+      cntEl.className = 'cf-sb-count';
+      el.appendChild(cntEl);
+
+      container.appendChild(el);
     }
 
-    const nameEl = document.createElement('span');
-    nameEl.className = 'cf-sb-name';
-    nameEl.textContent = name;
-    el.appendChild(nameEl);
+    if (opts.folderId) el.dataset.cfFolderId = opts.folderId;
+    else delete el.dataset.cfFolderId;
+    el.dataset.cfUnclassified = opts.isUnclassified ? '1' : '';
+    el.classList.toggle('is-collapsed', Boolean(opts.collapsed));
+    applyThemeVars(el);
 
-    const cntEl = document.createElement('span');
-    cntEl.className = 'cf-sb-count';
-    cntEl.textContent = String(count);
-    el.appendChild(cntEl);
-
-    el.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (isUnclassified) {
-        const next = !snapshot.unclassifiedCollapsed;
-        snapshot.unclassifiedCollapsed = next;
-        applySidebarGrouping();
-        callHost('toggleUnclassified', { collapsed: next });
-      } else if (folderId) {
-        const f = (snapshot.folders || []).find((x) => x.id === folderId);
-        if (f) {
-          const next = !f.collapsed;
-          f.collapsed = next;
-          applySidebarGrouping();
-          callHost('toggleCollapse', { folderId, collapsed: next });
-        }
+    if (!opts.isUnclassified) {
+      const sig = (opts.icon || 'folder') + '|' + (opts.color || '') + '|' + (detectDark() ? 'd' : 'l');
+      const badgeHost = el.querySelector('.cf-sb-badge-host');
+      if (badgeHost && badgeHost.dataset.sig !== sig) {
+        badgeHost.dataset.sig = sig;
+        badgeHost.textContent = '';
+        badgeHost.appendChild(makeBadge(opts.icon || 'folder', opts.color, 18));
       }
-    });
+    }
 
-    el.addEventListener('dragover', (e) => {
-      if (!draggingRowId) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      el.classList.add('is-drop-target');
-    });
-    el.addEventListener('dragleave', (e) => {
-      if (!el.contains(e.relatedTarget)) el.classList.remove('is-drop-target');
-    });
-    el.addEventListener('drop', (e) => {
-      e.preventDefault();
-      el.classList.remove('is-drop-target');
-      const cid = draggingRowId || (e.dataTransfer && e.dataTransfer.getData('text/plain')) || '';
-      draggingRowId = '';
-      if (!cid) return;
-      const targetFid = isUnclassified ? '' : folderId;
-      snapshot.assignments = snapshot.assignments || {};
-      if (targetFid) snapshot.assignments[cid] = targetFid;
-      else delete snapshot.assignments[cid];
-      applySidebarGrouping();
-      callHost('assign', { chatId: cid, folderId: targetFid });
-    });
+    const nameEl = el.querySelector('.cf-sb-name');
+    if (nameEl && nameEl.textContent !== opts.name) nameEl.textContent = opts.name;
+    const cntEl = el.querySelector('.cf-sb-count');
+    const cntStr = String(opts.count);
+    if (cntEl && cntEl.textContent !== cntStr) cntEl.textContent = cntStr;
 
+    const targetTransform = 'translateY(' + opts.topY + 'px)';
+    if (el.style.transform !== targetTransform) el.style.transform = targetTransform;
     return el;
   }
 
@@ -363,9 +839,7 @@ export function buildInjectedClientScript(initialSnapshot) {
     try {
       const folders = snapshot.folders || [];
       const headerEl = document.querySelector('[data-testid="section-header"][data-section-id="standalone"]');
-      if (!headerEl || !headerEl.parentElement || !headerEl.parentElement.parentElement) {
-        return;
-      }
+      if (!headerEl || !headerEl.parentElement || !headerEl.parentElement.parentElement) return;
       const headerWrap = headerEl.parentElement;
       const container = headerWrap.parentElement;
 
@@ -374,18 +848,20 @@ export function buildInjectedClientScript(initialSnapshot) {
         return;
       }
 
-      // Skip if standalone section is collapsed natively
       const isSectionCollapsed = headerEl.getAttribute('data-collapsed') === 'true';
       const rowEls = Array.from(container.querySelectorAll(':scope > [data-sidebar-section-id="standalone"][data-sidebar-row-id]'));
 
-      // Remove old folder headers inside container
-      container.querySelectorAll(':scope > .cf-sb-header').forEach((n) => n.remove());
+      // Detect archive/unarchive/new chat count changes to keep panel synced
+      if (lastSeenRowCount !== -1 && lastSeenRowCount !== rowEls.length) {
+        scheduleHostRefresh();
+      }
+      lastSeenRowCount = rowEls.length;
 
       if (isSectionCollapsed) {
+        container.querySelectorAll(':scope > .cf-sb-header').forEach((n) => n.remove());
         return;
       }
 
-      // Sort by original virtual index so chats keep recency order inside each folder
       rowEls.sort((a, b) => Number(a.dataset.index || 0) - Number(b.dataset.index || 0));
 
       const startY = parseTranslateY(headerWrap.style.transform);
@@ -394,20 +870,23 @@ export function buildInjectedClientScript(initialSnapshot) {
 
       const assignments = snapshot.assignments || {};
       const validFolderIds = new Set(folders.map((f) => f.id));
+      const pinnedRows = [];
       const grouped = new Map(folders.map((f) => [f.id, []]));
       const unclassified = [];
 
       for (const row of rowEls) {
+        const innerPinned = row.querySelector('[data-pinned="true"]');
+        if (innerPinned) {
+          // Keep pinned conversations floating above folders (never trapped inside collapsed folder)
+          pinnedRows.push(row);
+          continue;
+        }
         const cid = row.getAttribute('data-sidebar-row-id') || '';
         const fid = assignments[cid];
-        if (fid && validFolderIds.has(fid)) {
-          grouped.get(fid).push(row);
-        } else {
-          unclassified.push(row);
-        }
+        if (fid && validFolderIds.has(fid)) grouped.get(fid).push(row);
+        else unclassified.push(row);
       }
 
-      // Ensure container has recorded original height
       if (!container.dataset.cfContainer) {
         container.dataset.cfContainer = '1';
         container.dataset.cfOrigHeight = container.style.height || '';
@@ -441,9 +920,19 @@ export function buildInjectedClientScript(initialSnapshot) {
         if (row.style.display !== 'none') row.style.display = 'none';
       };
 
+      // Render any pinned standalone rows at top without indent
+      for (const row of pinnedRows) {
+        markAndPosition(row, y, 0);
+        y += Math.max(28, Math.round(row.getBoundingClientRect().height || 33));
+      }
+      if (pinnedRows.length > 0) y += 4;
+
+      const activeKeys = new Set();
       for (const f of folders) {
+        const key = 'folder:' + f.id;
+        activeKeys.add(key);
         const rows = grouped.get(f.id) || [];
-        const hNode = buildSidebarHeader('folder:' + f.id, {
+        upsertSidebarHeader(container, key, {
           name: f.name,
           icon: f.icon,
           color: f.color,
@@ -451,9 +940,8 @@ export function buildInjectedClientScript(initialSnapshot) {
           collapsed: Boolean(f.collapsed),
           isUnclassified: false,
           folderId: f.id,
+          topY: y,
         });
-        hNode.style.transform = 'translateY(' + y + 'px)';
-        container.appendChild(hNode);
         y += 28;
 
         if (f.collapsed) {
@@ -461,24 +949,23 @@ export function buildInjectedClientScript(initialSnapshot) {
         } else {
           for (const row of rows) {
             markAndPosition(row, y, 12);
-            const rh = row.getBoundingClientRect().height || 33;
-            y += Math.max(28, Math.round(rh));
+            y += Math.max(28, Math.round(row.getBoundingClientRect().height || 33));
           }
           if (rows.length > 0) y += 2;
         }
       }
 
       if (unclassified.length > 0) {
+        activeKeys.add('unclassified');
         const uCollapsed = Boolean(snapshot.unclassifiedCollapsed);
-        const uNode = buildSidebarHeader('unclassified', {
+        upsertSidebarHeader(container, 'unclassified', {
           name: t('unclassified'),
           count: unclassified.length,
           collapsed: uCollapsed,
           isUnclassified: true,
           folderId: '',
+          topY: y,
         });
-        uNode.style.transform = 'translateY(' + y + 'px)';
-        container.appendChild(uNode);
         y += 26;
 
         if (uCollapsed) {
@@ -486,11 +973,15 @@ export function buildInjectedClientScript(initialSnapshot) {
         } else {
           for (const row of unclassified) {
             markAndPosition(row, y, 4);
-            const rh = row.getBoundingClientRect().height || 33;
-            y += Math.max(28, Math.round(rh));
+            y += Math.max(28, Math.round(row.getBoundingClientRect().height || 33));
           }
         }
       }
+
+      // Remove stale headers for deleted folders or empty unclassified
+      container.querySelectorAll(':scope > .cf-sb-header').forEach((n) => {
+        if (!activeKeys.has(n.dataset.cfKey)) n.remove();
+      });
 
       const desiredH = Math.ceil(y + 8) + 'px';
       container.dataset.cfExpectedHeight = desiredH;
@@ -510,12 +1001,10 @@ export function buildInjectedClientScript(initialSnapshot) {
     });
   }
 
-  // ---- Native Context Menu Injection ----
+  // ---- Native Conversation Context Menu Injection ----
   function closeHostMenus(popup) {
     try {
-      if (popup) {
-        popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-      }
+      if (popup) popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     } catch {}
   }
@@ -523,14 +1012,8 @@ export function buildInjectedClientScript(initialSnapshot) {
   function closeSubmenu() {
     clearTimeout(submenuTimer);
     creatingInline = false;
-    if (submenuEl) {
-      submenuEl.remove();
-      submenuEl = null;
-    }
-    if (pendingAnchor) {
-      pendingAnchor.classList.remove('is-open');
-      pendingAnchor = null;
-    }
+    if (submenuEl) { submenuEl.remove(); submenuEl = null; }
+    if (pendingAnchor) { pendingAnchor.classList.remove('is-open'); pendingAnchor = null; }
   }
 
   function isEligibleNoProjectChat(chatId, isStandaloneDom) {
@@ -544,13 +1027,9 @@ export function buildInjectedClientScript(initialSnapshot) {
     const ar = anchor.getBoundingClientRect();
     const mr = menuEl.getBoundingClientRect();
     let left = ar.right + 4;
-    if (left + mr.width > window.innerWidth - 8) {
-      left = Math.max(8, ar.left - mr.width - 4);
-    }
+    if (left + mr.width > window.innerWidth - 8) left = Math.max(8, ar.left - mr.width - 4);
     let top = ar.top - 4;
-    if (top + mr.height > window.innerHeight - 8) {
-      top = Math.max(8, window.innerHeight - mr.height - 8);
-    }
+    if (top + mr.height > window.innerHeight - 8) top = Math.max(8, window.innerHeight - mr.height - 8);
     menuEl.style.left = left + 'px';
     menuEl.style.top = top + 'px';
   }
@@ -615,6 +1094,9 @@ export function buildInjectedClientScript(initialSnapshot) {
             btn.appendChild(chk);
           }
           btn.addEventListener('click', () => {
+            snapshot.assignments = snapshot.assignments || {};
+            snapshot.assignments[chatId] = f.id;
+            applySidebarGrouping();
             callHost('assign', { chatId, folderId: f.id });
             closeSubmenu();
             closeHostMenus(popup);
@@ -632,6 +1114,8 @@ export function buildInjectedClientScript(initialSnapshot) {
         rmBtn.className = 'cf-nm-item';
         rmBtn.textContent = t('removeFromFolder');
         rmBtn.addEventListener('click', () => {
+          delete snapshot.assignments[chatId];
+          applySidebarGrouping();
           callHost('assign', { chatId, folderId: '' });
           closeSubmenu();
           closeHostMenus(popup);
@@ -675,7 +1159,7 @@ export function buildInjectedClientScript(initialSnapshot) {
       input.type = 'text';
       input.className = 'cf-nm-input';
       input.maxLength = 48;
-      input.placeholder = t('inlinePlaceholder');
+      input.placeholder = t('namePlaceholder');
       box.appendChild(input);
 
       const swRow = document.createElement('div');
@@ -687,10 +1171,7 @@ export function buildInjectedClientScript(initialSnapshot) {
           s.type = 'button';
           s.className = 'cf-nm-swatch' + (hex === pickedColor ? ' is-selected' : '');
           s.style.backgroundColor = displayColor(hex);
-          s.addEventListener('click', () => {
-            pickedColor = hex;
-            drawSwatches();
-          });
+          s.addEventListener('click', () => { pickedColor = hex; drawSwatches(); });
           swRow.appendChild(s);
         }
       };
@@ -788,11 +1269,7 @@ export function buildInjectedClientScript(initialSnapshot) {
       const trigger = document.createElement('button');
       trigger.type = 'button';
       trigger.className = 'cf-nm-item';
-      if (curFolder) {
-        trigger.appendChild(makeIconSvg(curFolder.icon || 'folder', displayColor(curFolder.color), 14));
-      } else {
-        trigger.appendChild(makeIconSvg('folder', 'currentColor', 14));
-      }
+      trigger.appendChild(makeIconSvg(curFolder ? (curFolder.icon || 'folder') : 'folder', curFolder ? displayColor(curFolder.color) : 'currentColor', 14));
 
       const lbl = document.createElement('span');
       lbl.className = 'cf-nm-label';
@@ -849,7 +1326,49 @@ export function buildInjectedClientScript(initialSnapshot) {
     targetTs = Date.now();
   }
 
+  // Delegated capture listeners so sidebar folder clicks/contextmenus NEVER drop on re-renders
+  function onClickCapture(e) {
+    const el = e.target;
+    if (!el || typeof el.closest !== 'function') return;
+    const header = el.closest('.cf-sb-header');
+    if (!header) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeFolderMenu();
+    if (header.dataset.cfUnclassified === '1') {
+      const next = !snapshot.unclassifiedCollapsed;
+      snapshot.unclassifiedCollapsed = next;
+      applySidebarGrouping();
+      callHost('toggleUnclassified', { collapsed: next });
+      return;
+    }
+    const fid = header.dataset.cfFolderId || '';
+    const f = (snapshot.folders || []).find((x) => x.id === fid);
+    if (f) {
+      const next = !f.collapsed;
+      f.collapsed = next;
+      applySidebarGrouping();
+      callHost('toggleCollapse', { folderId: fid, collapsed: next });
+    }
+  }
+
   function onContextMenu(e) {
+    const el = e.target;
+    if (el && typeof el.closest === 'function') {
+      const header = el.closest('.cf-sb-header');
+      if (header) {
+        e.preventDefault();
+        e.stopPropagation();
+        openFolderContextMenu(
+          e.clientX,
+          e.clientY,
+          header.dataset.cfFolderId || '',
+          header.dataset.cfUnclassified === '1',
+        );
+        return;
+      }
+    }
+    closeFolderMenu();
     captureRow(e);
     scheduleMenuSync();
     setTimeout(scheduleMenuSync, 40);
@@ -858,8 +1377,11 @@ export function buildInjectedClientScript(initialSnapshot) {
 
   function onPointerDown(e) {
     const el = e.target;
+    if (modalEl && el && modalEl.contains(el)) return;
+    if (folderMenuEl && el && folderMenuEl.contains(el)) return;
     if (submenuEl && el && submenuEl.contains(el)) return;
     if (el && el.closest && el.closest('.cf-nm-wrap')) return;
+    if (folderMenuEl) closeFolderMenu();
     if (submenuEl) closeSubmenu();
     if (el && el.closest && (e.button === 2 || el.closest('[data-testid="conversation-kebab"]'))) {
       captureRow(e);
@@ -868,21 +1390,12 @@ export function buildInjectedClientScript(initialSnapshot) {
     }
   }
 
-  function onDragStart(e) {
-    const el = e.target;
-    if (!el || typeof el.closest !== 'function') return;
-    const row = el.closest('[data-sidebar-section-id="standalone"][data-sidebar-row-id]');
-    if (!row) return;
-    draggingRowId = row.getAttribute('data-sidebar-row-id') || '';
-  }
-
-  function onDragEnd() {
-    draggingRowId = '';
-    document.querySelectorAll('.cf-sb-header.is-drop-target').forEach((n) => n.classList.remove('is-drop-target'));
-  }
-
   function onKeyDown(e) {
-    if (e.key === 'Escape' && submenuEl) closeSubmenu();
+    if (e.key === 'Escape') {
+      if (modalEl) closeFolderModal();
+      if (folderMenuEl) closeFolderMenu();
+      if (submenuEl) closeSubmenu();
+    }
   }
 
   const observer = new MutationObserver((muts) => {
@@ -898,6 +1411,10 @@ export function buildInjectedClientScript(initialSnapshot) {
         }
         const el = m.target;
         if (el && el.nodeType === 1) {
+          if (m.attributeName === 'data-pinned') {
+            needSidebar = true;
+            continue;
+          }
           if (el.dataset?.cfContainer === '1') {
             if (el.dataset.cfExpectedHeight && el.style.height !== el.dataset.cfExpectedHeight) {
               needSidebar = true;
@@ -925,7 +1442,12 @@ export function buildInjectedClientScript(initialSnapshot) {
         for (let i = 0; i < added.length; i++) {
           const n = added[i];
           if (n.nodeType !== 1) continue;
-          if (n.classList?.contains('cf-sb-header') || n.classList?.contains('cf-nm-wrap') || n.classList?.contains('cf-nm-submenu')) continue;
+          if (
+            n.classList?.contains('cf-sb-header') ||
+            n.classList?.contains('cf-nm-wrap') ||
+            n.classList?.contains('cf-nm-submenu') ||
+            n.classList?.contains('cf-fm-backdrop')
+          ) continue;
           if (n.dataset?.sidebarSectionId === 'standalone' || (n.querySelector && n.querySelector('[data-sidebar-section-id="standalone"]'))) {
             needSidebar = true;
           }
@@ -946,10 +1468,9 @@ export function buildInjectedClientScript(initialSnapshot) {
   });
 
   injectStyles();
+  document.addEventListener('click', onClickCapture, true);
   document.addEventListener('contextmenu', onContextMenu, true);
   document.addEventListener('pointerdown', onPointerDown, true);
-  document.addEventListener('dragstart', onDragStart, true);
-  document.addEventListener('dragend', onDragEnd, true);
   document.addEventListener('keydown', onKeyDown, true);
   observer.observe(document.documentElement, {
     attributes: true,
@@ -959,7 +1480,7 @@ export function buildInjectedClientScript(initialSnapshot) {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['data-collapsed', 'style'],
+    attributeFilter: ['data-collapsed', 'style', 'data-pinned'],
   });
 
   reportLocaleIfChanged();
@@ -977,12 +1498,14 @@ export function buildInjectedClientScript(initialSnapshot) {
     },
     dispose() {
       disposed = true;
+      clearTimeout(refreshTimer);
       closeSubmenu();
+      closeFolderMenu();
+      closeFolderModal();
       observer.disconnect();
+      document.removeEventListener('click', onClickCapture, true);
       document.removeEventListener('contextmenu', onContextMenu, true);
       document.removeEventListener('pointerdown', onPointerDown, true);
-      document.removeEventListener('dragstart', onDragStart, true);
-      document.removeEventListener('dragend', onDragEnd, true);
       document.removeEventListener('keydown', onKeyDown, true);
       document.querySelectorAll('.cf-nm-wrap').forEach((n) => n.remove());
       clearSidebarGrouping();
