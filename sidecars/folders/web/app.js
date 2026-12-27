@@ -108,6 +108,8 @@
 
   // ---- Theme sync ----
   function syncTheme() {
+    const prev = document.documentElement.dataset.theme;
+    let next = '';
     const rootBg = getComputedStyle(document.documentElement).getPropertyValue('--color-background-primary').trim();
     if (rootBg && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(rootBg)) {
       let hex = rootBg.slice(1);
@@ -116,17 +118,22 @@
       const g = parseInt(hex.slice(2, 4), 16) / 255;
       const b = parseInt(hex.slice(4, 6), 16) / 255;
       const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      document.documentElement.dataset.theme = lum < 0.5 ? 'dark' : 'light';
-      return;
+      next = lum < 0.5 ? 'dark' : 'light';
+    } else {
+      const rgbMatch = rootBg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i);
+      if (rgbMatch) {
+        const lum = (0.2126 * Number(rgbMatch[1]) + 0.7152 * Number(rgbMatch[2]) + 0.0722 * Number(rgbMatch[3])) / 255;
+        next = lum < 0.5 ? 'dark' : 'light';
+      } else {
+        const darkMedia = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        next = darkMedia ? 'dark' : 'light';
+      }
     }
-    const rgbMatch = rootBg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i);
-    if (rgbMatch) {
-      const lum = (0.2126 * Number(rgbMatch[1]) + 0.7152 * Number(rgbMatch[2]) + 0.0722 * Number(rgbMatch[3])) / 255;
-      document.documentElement.dataset.theme = lum < 0.5 ? 'dark' : 'light';
-      return;
+    if (prev !== next) {
+      document.documentElement.dataset.theme = next;
+      return true;
     }
-    const darkMedia = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-    document.documentElement.dataset.theme = darkMedia ? 'dark' : 'light';
+    return false;
   }
 
   // ---- Sidecar bridge ----
@@ -1020,16 +1027,14 @@
 
     syncTheme();
     new MutationObserver(() => {
-      syncTheme();
-      if (state.data) render();
+      if (syncTheme() && state.data) render();
     }).observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['style', 'class', 'data-theme'],
+      attributeFilter: ['style', 'class'],
     });
     if (window.matchMedia) {
       window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-        syncTheme();
-        if (state.data) render();
+        if (syncTheme() && state.data) render();
       });
     }
 
