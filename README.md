@@ -3,7 +3,7 @@
   <h1>🗂️ 聊天文件夹 (chat-folders)</h1>
   <p>专为 <strong>Google Antigravity</strong> 打造的极简<strong>纯聊天分类文件夹</strong>插件（官方原生 Sidecar UI + 非侵入右键菜单）。</p>
   <p>
-    <img src="https://img.shields.io/badge/Version-1.1.0-0077F0?style=flat-square" alt="Version 1.1.0" />
+    <img src="https://img.shields.io/badge/Version-1.2.0-0077F0?style=flat-square" alt="Version 1.2.0" />
     <img src="https://img.shields.io/badge/Antigravity-Sidecar%20UI-3B82F6?style=flat-square" alt="Sidecar UI" />
     <img src="https://img.shields.io/badge/Dependencies-0-10B981?style=flat-square" alt="零依赖" />
     <img src="https://img.shields.io/badge/LLM%20Token-0-6366F1?style=flat-square" alt="零 Token 消耗" />
@@ -23,13 +23,14 @@
 
 ## 🧩 核心功能
 
-- **原生侧边栏右键移动**（自动适配 `--remote-debugging-port`）：
-  - 在原生左侧栏右键任意 **No Project** 对话（或点 `⋮`），直接出现 **「移动到文件夹 ▸」** 子菜单；
-  - 支持一键移入已有文件夹、移出到「未分类」，或在子菜单内**直接新建文件夹并放入**；
-  - 所属 Project 的对话右键菜单不会出现该项；若未开启 CDP 调试口则静默降级，侧边栏面板仍完整可用。
+- **原生侧边栏 `Conversations` 同步按文件夹分组**（自动适配 `--remote-debugging-port`）：
+  - 直接把原生左侧 `Conversations` 列表里的 **No Project** 对话按你的文件夹折叠分组显示（保留原生点击、快捷键与 `AGY-Context` 徽章，支持直接在左侧栏拖拽移夹）；
+  - 右键任意 **No Project** 对话（或点 `⋮`），菜单里出现 **「移动到文件夹 ▸」 / `Move to folder ▸`** 子菜单，支持移入、移出或新建并放入；
+  - 所属 Project 的对话保持原样，不出现在分组与右键菜单中；未开启 CDP 调试口时静默降级，面板仍完整可用。
+- **插件语言自动跟随 Antigravity 本体**：实时读取宿主 `lang` 与侧边栏语言，自动在 **简体中文** 与 **English** 之间无缝切换。
 - **ChatGPT 风格文件夹个性化**：
   - **8 色高辨识度配色**（墨黑、珊瑚红、焦糖橙、琥珀金、森绿、天空蓝、薰衣紫、玫瑰粉，自动适配亮/暗主题）；
-  - **30 个线性矢量图标**，支持中英文关键词实时搜索 + 一键清空；
+  - **30 个线性矢量图标网格（8 列）**，一屏完整展示，零多余搜索框；
   - **圆角胶囊实时预览** + 点击文件夹行上的圆形图标即可原地换图标与配色。
 - **四种顺手归类方式**：原生侧边栏右键菜单 / 面板内拖拽 / 对话右侧 `⇄` 按钮 / 文件夹标题旁 `+` 批量勾选。
 - **实时搜索与一键切换**：按标题实时过滤并自动展开命中文件夹；点击任意对话调用官方 `window.sidecar.ui.toggleConversation` 即刻切过去；右侧栏/左侧栏与原生右键菜单自动实时同步。

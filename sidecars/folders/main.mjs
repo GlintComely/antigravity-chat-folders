@@ -39,6 +39,7 @@ export function createService(options = {}) {
   const store = new FolderStore(options.dataDir);
   const fetchConvs = options.listConversations || listLiveConversations;
   let stateVersion = 1;
+  let hostLocale = 'en';
   let lastProjectChatIds = [];
   let onStateChange = typeof options.onStateChange === 'function' ? options.onStateChange : null;
 
@@ -51,6 +52,7 @@ export function createService(options = {}) {
     return {
       folders: s.folders,
       assignments: s.assignments,
+      unclassifiedCollapsed: s.unclassifiedCollapsed,
       noProjectChatIds: s.cachedChats.map((c) => c.id),
       projectChatIds: lastProjectChatIds,
       colors: FOLDER_COLORS,
@@ -76,6 +78,7 @@ export function createService(options = {}) {
     return {
       ok: true,
       version: stateVersion,
+      hostLocale,
       connected: live.ok,
       connectionNote: live.ok ? '' : (live.reason || 'offline'),
       dataFilePath: store.filePath,
@@ -153,6 +156,24 @@ export function createService(options = {}) {
   }
 
   async function handleCdpAction(action, payload = {}) {
+    if (action === 'setLocale') {
+      const next = String(payload.locale || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
+      if (next !== hostLocale) {
+        hostLocale = next;
+        stateVersion++;
+      }
+      return;
+    }
+    if (action === 'toggleCollapse') {
+      store.updateFolder(String(payload.folderId || ''), { collapsed: Boolean(payload.collapsed) });
+      notifyChanged();
+      return;
+    }
+    if (action === 'toggleUnclassified') {
+      store.setUnclassifiedCollapsed(Boolean(payload.collapsed));
+      notifyChanged();
+      return;
+    }
     if (action === 'assign') {
       store.assignChat(payload.chatId, payload.folderId ?? '');
       notifyChanged();
