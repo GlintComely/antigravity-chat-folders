@@ -274,9 +274,41 @@ html, body {
 
 /* Folder section */
 .folder-section {
+  position: relative;
   border-radius: var(--radius-md);
   border: 1px solid transparent;
-  transition: background 120ms ease, border-color 120ms ease;
+  transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+}
+
+.folder-section.is-folder-dragging {
+  opacity: 0.45;
+}
+
+.folder-section.is-drop-before::before,
+.folder-section.is-drop-after::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.folder-section.is-drop-before::before {
+  top: -2px;
+}
+
+.folder-section.is-drop-after::after {
+  bottom: -2px;
+}
+
+body.is-folder-dragging,
+body.is-folder-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
 }
 
 .folder-section.is-pinned {

@@ -221,6 +221,8 @@
     lastVersion: 0,
     lastFullSyncAt: 0,
     query: '',
+    folderDrag: null,
+    suppressFolderClickUntil: 0,
     toastTimer: null,
     busy: false,
   };
@@ -1054,6 +1056,7 @@
 
       const section = el('section', {
         className: `folder-section${isCollapsed ? ' is-collapsed' : ''}`,
+        'data-folder-id': folder.id,
       });
 
       const iconBtn = makeFolderBadge(folder.icon || 'folder', folder.color, 'icon-badge-btn', 14);
@@ -1101,6 +1104,7 @@
       const header = el('div', {
         className: 'folder-header',
         onClick: () => {
+          if (Date.now() < state.suppressFolderClickUntil) return;
           if (q) return;
           mutate('/api/folder/update', { folderId: folder.id, collapsed: !folder.collapsed });
         },
@@ -1111,6 +1115,18 @@
         el('span', { className: 'folder-count', text: String(items.length) }),
         el('div', { className: 'folder-tools' }, [addBtn, editBtn, delBtn]),
       ]);
+
+      header.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || folders.length < 2) return;
+        if (e.target.closest('button, .icon-badge-btn, .folder-tools')) return;
+        state.folderDrag = {
+          folderId: folder.id,
+          sectionEl: section,
+          startY: e.clientY,
+          active: false,
+          targetIdx: -1,
+        };
+      });
 
       section.appendChild(header);
 
@@ -1208,10 +1224,70 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        finishPanelFolderDrag(false);
         closePopover();
         closeModal();
       }
     });
+
+    function clearPanelDropHints() {
+      document.querySelectorAll('.folder-section.is-drop-before, .folder-section.is-drop-after').forEach((n) => {
+        n.classList.remove('is-drop-before', 'is-drop-after');
+      });
+    }
+
+    function finishPanelFolderDrag(commit) {
+      const drag = state.folderDrag;
+      if (!drag) return;
+      state.folderDrag = null;
+      drag.sectionEl?.classList.remove('is-folder-dragging');
+      clearPanelDropHints();
+      document.body.classList.remove('is-folder-dragging');
+      if (!drag.active) return;
+
+      state.suppressFolderClickUntil = Date.now() + 260;
+      if (!commit || drag.targetIdx < 0) return;
+
+      const ids = (state.data?.folders || []).map((f) => f.id);
+      const fromIdx = ids.indexOf(drag.folderId);
+      if (fromIdx < 0) return;
+      let toIdx = drag.targetIdx > fromIdx ? drag.targetIdx - 1 : drag.targetIdx;
+      toIdx = Math.max(0, Math.min(ids.length - 1, toIdx));
+      if (toIdx === fromIdx) return;
+
+      const [moved] = ids.splice(fromIdx, 1);
+      ids.splice(toIdx, 0, moved);
+      mutate('/api/folder/reorder', { orderedIds: ids }, t('reordered'));
+    }
+
+    document.addEventListener('pointermove', (e) => {
+      const drag = state.folderDrag;
+      if (!drag) return;
+      if (!drag.active) {
+        if (Math.abs(e.clientY - drag.startY) < 5) return;
+        drag.active = true;
+        closePopover();
+        drag.sectionEl.classList.add('is-folder-dragging');
+        document.body.classList.add('is-folder-dragging');
+      }
+      const sections = Array.from(document.querySelectorAll('#content > .folder-section[data-folder-id]'));
+      if (sections.length < 2) return;
+      clearPanelDropHints();
+      let insertIdx = 0;
+      for (let i = 0; i < sections.length; i++) {
+        const r = sections[i].getBoundingClientRect();
+        if (e.clientY >= r.top + r.height / 2) insertIdx = i + 1;
+      }
+      drag.targetIdx = insertIdx;
+      if (insertIdx < sections.length) {
+        sections[insertIdx].classList.add('is-drop-before');
+      } else {
+        sections[sections.length - 1].classList.add('is-drop-after');
+      }
+    });
+
+    document.addEventListener('pointerup', () => finishPanelFolderDrag(true));
+    document.addEventListener('pointercancel', () => finishPanelFolderDrag(false));
 
     syncTheme();
     new MutationObserver(() => {
@@ -1230,7 +1306,7 @@
 
     setInterval(async () => {
       if (document.visibilityState !== 'visible') return;
-      if (state.busy) return;
+      if (state.busy || state.folderDrag?.active) return;
       if (!$('modalBackdrop').classList.contains('hidden')) return;
       if (!$('popover').classList.contains('hidden')) return;
 

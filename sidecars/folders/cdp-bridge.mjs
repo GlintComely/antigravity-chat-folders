@@ -67,6 +67,8 @@ export function buildInjectedClientScript(initialSnapshot) {
       moveDown: '下移',
       expand: '展开',
       collapse: '折叠',
+      expandAll: '全部展开',
+      collapseAll: '全部折叠',
       deleteFolder: '删除文件夹',
       editTitle: '编辑文件夹',
       newTitle: '新建文件夹',
@@ -98,6 +100,8 @@ export function buildInjectedClientScript(initialSnapshot) {
       moveDown: 'Move down',
       expand: 'Expand',
       collapse: 'Collapse',
+      expandAll: 'Expand all',
+      collapseAll: 'Collapse all',
       deleteFolder: 'Delete folder',
       editTitle: 'Edit folder',
       newTitle: 'New folder',
@@ -135,6 +139,8 @@ export function buildInjectedClientScript(initialSnapshot) {
   let menuRaf = 0;
   let sidebarRaf = 0;
   let applyingSidebar = false;
+  let folderDrag = null;
+  let suppressHeaderClickUntil = 0;
 
   function detectHostLocale() {
     const htmlLang = String(document.documentElement.lang || '').trim().toLowerCase();
@@ -283,13 +289,21 @@ export function buildInjectedClientScript(initialSnapshot) {
       '.cf-nm-btn.primary { background: #0077f0; border-color: #0077f0; color: #fff; }',
       '.cf-nm-btn.danger { background: #ef4444; border-color: #ef4444; color: #fff; }',
       /* Native sidebar folder headers */
-      '.cf-sb-header { position: absolute; top: 0; left: 0; width: 100%; height: 28px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 6px; border-radius: 8px; cursor: pointer; user-select: none; z-index: 15; font: 500 12.5px/1 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; color: var(--cf-text); transition: background 100ms ease; }',
+      '.cf-sb-header { position: absolute; top: 0; left: 0; width: 100%; height: 28px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 6px; border-radius: 8px; cursor: pointer; user-select: none; z-index: 15; font: 500 12.5px/1 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; color: var(--cf-text); transition: background 100ms ease, opacity 100ms ease; }',
       '.cf-sb-header:hover { background: var(--cf-hover); }',
+      '.cf-sb-header.is-dragging-folder { opacity: 0.45; background: var(--cf-hover); }',
       '.cf-sb-header.is-unclassified { height: 26px; color: var(--cf-muted); font-size: 11.5px; }',
       '.cf-sb-chev { display: inline-flex; width: 12px; height: 12px; flex-shrink: 0; transition: transform 120ms ease; transform: rotate(90deg); }',
       '.cf-sb-header.is-collapsed .cf-sb-chev { transform: rotate(0deg); }',
       '.cf-sb-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
       '.cf-sb-count { font-size: 11px; color: var(--cf-muted); flex-shrink: 0; padding-right: 2px; }',
+      '.cf-sb-drop-line { position: absolute; top: 0; left: 6px; right: 6px; height: 2px; background: #0077f0; border-radius: 2px; pointer-events: none; z-index: 30; }',
+      '.cf-sb-drop-line::before { content: ""; position: absolute; left: -3px; top: -2.5px; width: 7px; height: 7px; border-radius: 999px; background: #0077f0; }',
+      'body.cf-folder-dragging, body.cf-folder-dragging * { cursor: grabbing !important; user-select: none !important; }',
+      /* Fix mouse wheel scroll trap when sibling bar pushes conversation list past viewport */
+      ':has(> [data-testid="conversation-list-sidebar"]) { display: flex !important; flex-direction: column !important; }',
+      ':has(> [data-testid="conversation-list-sidebar"]) > :not([data-testid="conversation-list-sidebar"]) { flex-shrink: 0 !important; }',
+      '[data-testid="conversation-list-sidebar"] { flex: 1 1 0% !important; min-height: 0 !important; height: auto !important; overscroll-behavior: auto !important; }',
       /* Floating editor modal in main window */
       '.cf-fm-backdrop { position: fixed; inset: 0; z-index: 2147483100; background: rgba(0,0,0,0.34); display: flex; align-items: center; justify-content: center; padding: 16px; font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; }',
       '.cf-fm-card { width: 100%; max-width: 332px; background: var(--cf-bg); color: var(--cf-text); border: 1px solid var(--cf-border); border-radius: 18px; box-shadow: var(--cf-shadow); padding: 15px; display: flex; flex-direction: column; gap: 12px; }',
@@ -745,6 +759,104 @@ export function buildInjectedClientScript(initialSnapshot) {
     folderMenuEl = menu;
   }
 
+  function openSidebarBlankContextMenu(clientX, clientY) {
+    closeSubmenu();
+    closeFolderMenu();
+
+    const menu = document.createElement('div');
+    menu.className = 'cf-nm-submenu';
+    applyThemeVars(menu);
+    menu.addEventListener('pointerdown', (e) => e.stopPropagation());
+    menu.addEventListener('click', (e) => e.stopPropagation());
+
+    const addItem = (label, onClick, iconPaths = null) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cf-nm-item';
+      if (iconPaths) {
+        const ic = makeUiSvg(iconPaths, 14);
+        ic.style.flexShrink = '0';
+        ic.style.opacity = '0.85';
+        btn.appendChild(ic);
+      }
+      const span = document.createElement('span');
+      span.className = 'cf-nm-label';
+      span.textContent = label;
+      btn.appendChild(span);
+      btn.addEventListener('click', () => {
+        closeFolderMenu();
+        onClick();
+      });
+      menu.appendChild(btn);
+    };
+
+    addItem(t('newFolder'), () => openFolderEditorModal(null), [
+      'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z',
+      'M12 10v6',
+      'M9 13h6',
+    ]);
+
+    const folders = snapshot.folders || [];
+    if (folders.length > 0) {
+      const anyCollapsed = folders.some((f) => f.collapsed) || Boolean(snapshot.unclassifiedCollapsed);
+      const anyExpanded = folders.some((f) => !f.collapsed);
+      if (anyCollapsed || anyExpanded) {
+        const sep = document.createElement('div');
+        sep.className = 'cf-nm-sep';
+        menu.appendChild(sep);
+      }
+      if (anyCollapsed) {
+        addItem(t('expandAll'), () => {
+          for (const f of folders) f.collapsed = false;
+          snapshot.unclassifiedCollapsed = false;
+          applySidebarGrouping();
+          callHost('setAllCollapsed', { collapsed: false });
+        });
+      }
+      if (anyExpanded) {
+        addItem(t('collapseAll'), () => {
+          for (const f of folders) f.collapsed = true;
+          snapshot.unclassifiedCollapsed = true;
+          applySidebarGrouping();
+          callHost('setAllCollapsed', { collapsed: true });
+        });
+      }
+    }
+
+    document.body.appendChild(menu);
+    const mr = menu.getBoundingClientRect();
+    let left = clientX;
+    let top = clientY;
+    if (left + mr.width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - mr.width - 8);
+    if (top + mr.height > window.innerHeight - 8) top = Math.max(8, window.innerHeight - mr.height - 8);
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+    folderMenuEl = menu;
+  }
+
+  function disableStandaloneChatDrag(container) {
+    if (!container) return;
+    const rows = container.querySelectorAll(':scope > [data-sidebar-section-id="standalone"][data-sidebar-row-id]');
+    rows.forEach((row) => {
+      if (!row.hasAttribute('data-no-drag')) {
+        row.setAttribute('data-no-drag', '');
+        row.dataset.cfNoDrag = '1';
+      }
+      const inner = row.querySelector('[data-testid="conversation-row-sidebar"]');
+      if (inner && !inner.hasAttribute('data-no-drag')) {
+        inner.setAttribute('data-no-drag', '');
+        inner.dataset.cfNoDrag = '1';
+      }
+    });
+  }
+
+  function restoreStandaloneChatDrag() {
+    document.querySelectorAll('[data-cf-no-drag="1"]').forEach((el) => {
+      el.removeAttribute('data-no-drag');
+      delete el.dataset.cfNoDrag;
+    });
+  }
+
   // ---- Native Sidebar Folder Grouping (in-place node reuse + Pin/Archive aware) ----
   function parseTranslateY(transformStr) {
     const m = String(transformStr || '').match(/translateY\\(\\s*(-?[\\d.]+)px\\s*\\)/i);
@@ -842,6 +954,8 @@ export function buildInjectedClientScript(initialSnapshot) {
       if (!headerEl || !headerEl.parentElement || !headerEl.parentElement.parentElement) return;
       const headerWrap = headerEl.parentElement;
       const container = headerWrap.parentElement;
+
+      disableStandaloneChatDrag(container);
 
       if (folders.length === 0) {
         clearSidebarGrouping();
@@ -955,6 +1069,8 @@ export function buildInjectedClientScript(initialSnapshot) {
         }
       }
 
+      container.dataset.cfLastFolderBottomY = String(y);
+
       if (unclassified.length > 0) {
         activeKeys.add('unclassified');
         const uCollapsed = Boolean(snapshot.unclassifiedCollapsed);
@@ -983,7 +1099,7 @@ export function buildInjectedClientScript(initialSnapshot) {
         if (!activeKeys.has(n.dataset.cfKey)) n.remove();
       });
 
-      const desiredH = Math.ceil(y + 8) + 'px';
+      const desiredH = Math.ceil(y + 28) + 'px';
       container.dataset.cfExpectedHeight = desiredH;
       if (container.style.height !== desiredH) {
         container.style.height = desiredH;
@@ -1326,6 +1442,98 @@ export function buildInjectedClientScript(initialSnapshot) {
     targetTs = Date.now();
   }
 
+  function finishFolderDrag(commit) {
+    const drag = folderDrag;
+    if (!drag) return;
+    folderDrag = null;
+    if (drag.headerEl) drag.headerEl.classList.remove('is-dragging-folder');
+    if (drag.dropLineEl) drag.dropLineEl.remove();
+    document.body.classList.remove('cf-folder-dragging');
+    if (!drag.active) return;
+
+    suppressHeaderClickUntil = Date.now() + 260;
+    if (!commit || drag.targetIdx < 0) return;
+
+    const folders = snapshot.folders || [];
+    const ids = folders.map((f) => f.id);
+    const fromIdx = ids.indexOf(drag.folderId);
+    if (fromIdx < 0) return;
+    let toIdx = drag.targetIdx > fromIdx ? drag.targetIdx - 1 : drag.targetIdx;
+    toIdx = Math.max(0, Math.min(ids.length - 1, toIdx));
+    if (toIdx === fromIdx) return;
+
+    const [moved] = ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, moved);
+    const byId = new Map(folders.map((f) => [f.id, f]));
+    snapshot.folders = ids.map((id) => byId.get(id)).filter(Boolean);
+    applySidebarGrouping();
+    callHost('reorderFolders', { orderedIds: ids });
+  }
+
+  function onPointerMove(e) {
+    const drag = folderDrag;
+    if (!drag) return;
+    if (!drag.active) {
+      if (Math.abs(e.clientY - drag.startY) < 5) return;
+      drag.active = true;
+      closeFolderMenu();
+      closeSubmenu();
+      drag.headerEl.classList.add('is-dragging-folder');
+      document.body.classList.add('cf-folder-dragging');
+      const line = document.createElement('div');
+      line.className = 'cf-sb-drop-line';
+      drag.container.appendChild(line);
+      drag.dropLineEl = line;
+    }
+
+    const folders = snapshot.folders || [];
+    if (folders.length < 2) return;
+    const headersById = new Map();
+    drag.container.querySelectorAll(':scope > .cf-sb-header[data-cf-folder-id]').forEach((h) => {
+      headersById.set(h.dataset.cfFolderId, h);
+    });
+
+    const slots = [];
+    for (const f of folders) {
+      const h = headersById.get(f.id);
+      if (!h) continue;
+      slots.push({ id: f.id, topY: parseTranslateY(h.style.transform) });
+    }
+    if (slots.length < 2) return;
+
+    const lastBottom = Number(drag.container.dataset.cfLastFolderBottomY || (slots[slots.length - 1].topY + 28));
+    const cRect = drag.container.getBoundingClientRect();
+    const relY = e.clientY - cRect.top;
+
+    let insertIdx = 0;
+    for (let i = 0; i < slots.length; i++) {
+      const blockTop = slots[i].topY;
+      const blockEnd = i + 1 < slots.length ? slots[i + 1].topY : lastBottom;
+      const midY = (blockTop + blockEnd) / 2;
+      if (relY >= midY) insertIdx = i + 1;
+    }
+
+    const lineY = insertIdx < slots.length ? slots[insertIdx].topY - 1 : lastBottom - 1;
+    drag.targetIdx = insertIdx;
+    drag.dropLineEl.style.transform = 'translateY(' + Math.round(lineY) + 'px)';
+  }
+
+  function onPointerUp() {
+    if (folderDrag) finishFolderDrag(true);
+  }
+
+  function onPointerCancel() {
+    if (folderDrag) finishFolderDrag(false);
+  }
+
+  function onDragStartCapture(e) {
+    const el = e.target;
+    if (el && typeof el.closest === 'function' && el.closest('[data-sidebar-section-id="standalone"]')) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
+
   // Delegated capture listeners so sidebar folder clicks/contextmenus NEVER drop on re-renders
   function onClickCapture(e) {
     const el = e.target;
@@ -1334,6 +1542,7 @@ export function buildInjectedClientScript(initialSnapshot) {
     if (!header) return;
     e.preventDefault();
     e.stopPropagation();
+    if (Date.now() < suppressHeaderClickUntil) return;
     closeFolderMenu();
     if (header.dataset.cfUnclassified === '1') {
       const next = !snapshot.unclassifiedCollapsed;
@@ -1355,6 +1564,13 @@ export function buildInjectedClientScript(initialSnapshot) {
   function onContextMenu(e) {
     const el = e.target;
     if (el && typeof el.closest === 'function') {
+      if (el.closest('.cf-nm-submenu') || el.closest('.cf-fm-backdrop')) {
+        if (!el.closest('input, textarea, [contenteditable="true"]')) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
       const header = el.closest('.cf-sb-header');
       if (header) {
         e.preventDefault();
@@ -1366,6 +1582,22 @@ export function buildInjectedClientScript(initialSnapshot) {
           header.dataset.cfUnclassified === '1',
         );
         return;
+      }
+      const inSidebar = Boolean(el.closest('[role="navigation"][aria-label="Sidebar"], [data-testid="conversation-list-sidebar"]'));
+      if (inSidebar) {
+        const onChatRow = Boolean(el.closest('[data-testid="conversation-row-sidebar"], [data-cascade-id]'));
+        const onProjectRow = Boolean(
+          el.closest('[data-testid="project-header-container"]') ||
+          el.closest('[data-sidebar-section-id]:not([data-sidebar-section-id="standalone"])'),
+        );
+        const onEditable = Boolean(el.closest('input, textarea, [contenteditable="true"]'));
+        const hasSelection = Boolean(window.getSelection && window.getSelection().toString().trim());
+        if (!onChatRow && !onProjectRow && !onEditable && !hasSelection) {
+          e.preventDefault();
+          e.stopPropagation();
+          openSidebarBlankContextMenu(e.clientX, e.clientY);
+          return;
+        }
       }
     }
     closeFolderMenu();
@@ -1383,6 +1615,23 @@ export function buildInjectedClientScript(initialSnapshot) {
     if (el && el.closest && el.closest('.cf-nm-wrap')) return;
     if (folderMenuEl) closeFolderMenu();
     if (submenuEl) closeSubmenu();
+
+    if (e.button === 0 && el && typeof el.closest === 'function') {
+      const header = el.closest('.cf-sb-header');
+      if (header && header.dataset.cfFolderId && (snapshot.folders || []).length > 1) {
+        folderDrag = {
+          folderId: header.dataset.cfFolderId,
+          headerEl: header,
+          container: header.parentElement,
+          startY: e.clientY,
+          active: false,
+          dropLineEl: null,
+          targetIdx: -1,
+        };
+        return;
+      }
+    }
+
     if (el && el.closest && (e.button === 2 || el.closest('[data-testid="conversation-kebab"]'))) {
       captureRow(e);
       scheduleMenuSync();
@@ -1392,6 +1641,7 @@ export function buildInjectedClientScript(initialSnapshot) {
 
   function onKeyDown(e) {
     if (e.key === 'Escape') {
+      if (folderDrag) finishFolderDrag(false);
       if (modalEl) closeFolderModal();
       if (folderMenuEl) closeFolderMenu();
       if (submenuEl) closeSubmenu();
@@ -1444,6 +1694,7 @@ export function buildInjectedClientScript(initialSnapshot) {
           if (n.nodeType !== 1) continue;
           if (
             n.classList?.contains('cf-sb-header') ||
+            n.classList?.contains('cf-sb-drop-line') ||
             n.classList?.contains('cf-nm-wrap') ||
             n.classList?.contains('cf-nm-submenu') ||
             n.classList?.contains('cf-fm-backdrop')
@@ -1471,6 +1722,10 @@ export function buildInjectedClientScript(initialSnapshot) {
   document.addEventListener('click', onClickCapture, true);
   document.addEventListener('contextmenu', onContextMenu, true);
   document.addEventListener('pointerdown', onPointerDown, true);
+  document.addEventListener('pointermove', onPointerMove, true);
+  document.addEventListener('pointerup', onPointerUp, true);
+  document.addEventListener('pointercancel', onPointerCancel, true);
+  document.addEventListener('dragstart', onDragStartCapture, true);
   document.addEventListener('keydown', onKeyDown, true);
   observer.observe(document.documentElement, {
     attributes: true,
@@ -1499,6 +1754,7 @@ export function buildInjectedClientScript(initialSnapshot) {
     dispose() {
       disposed = true;
       clearTimeout(refreshTimer);
+      finishFolderDrag(false);
       closeSubmenu();
       closeFolderMenu();
       closeFolderModal();
@@ -1506,9 +1762,14 @@ export function buildInjectedClientScript(initialSnapshot) {
       document.removeEventListener('click', onClickCapture, true);
       document.removeEventListener('contextmenu', onContextMenu, true);
       document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('pointermove', onPointerMove, true);
+      document.removeEventListener('pointerup', onPointerUp, true);
+      document.removeEventListener('pointercancel', onPointerCancel, true);
+      document.removeEventListener('dragstart', onDragStartCapture, true);
       document.removeEventListener('keydown', onKeyDown, true);
       document.querySelectorAll('.cf-nm-wrap').forEach((n) => n.remove());
       clearSidebarGrouping();
+      restoreStandaloneChatDrag();
       const st = document.getElementById('cf-native-menu-styles');
       if (st) st.remove();
     },

@@ -180,6 +180,15 @@ export function createService(options = {}) {
       notifyChanged();
       return;
     }
+    if (action === 'setAllCollapsed') {
+      const collapsed = Boolean(payload.collapsed);
+      for (const f of store.getState().folders) {
+        store.updateFolder(f.id, { collapsed });
+      }
+      store.setUnclassifiedCollapsed(collapsed);
+      notifyChanged();
+      return;
+    }
     if (action === 'assign') {
       store.assignChat(payload.chatId, payload.folderId ?? '');
       notifyChanged();
