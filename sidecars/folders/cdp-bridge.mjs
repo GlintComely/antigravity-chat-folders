@@ -87,6 +87,9 @@ export function buildInjectedClientScript(initialSnapshot) {
         ? '仅删除这个分类夹，里面的 ' + cnt + ' 条对话不会被删除或归档，会自动回到「未分类」。'
         : '这个文件夹目前是空的，删除后不会影响任何对话。',
       inlineTitle: '新建文件夹并移入此对话',
+      pickFolder: '选择文件夹',
+      noFolderOption: '不归类（未分类）',
+      pickFolderTitle: '新对话自动放入此文件夹',
     },
     en: {
       moveToFolder: 'Move to folder',
@@ -121,6 +124,9 @@ export function buildInjectedClientScript(initialSnapshot) {
         ? 'This only removes the folder. Its ' + cnt + ' chat' + (cnt === 1 ? '' : 's') + ' will stay intact and move back to Unclassified.'
         : 'This folder is empty. Deleting it will not affect any chats.',
       inlineTitle: 'New folder & move chat',
+      pickFolder: 'Folder',
+      noFolderOption: 'No folder (Unclassified)',
+      pickFolderTitle: 'Auto-file this new chat into a folder',
     },
   };
 
@@ -140,9 +146,17 @@ export function buildInjectedClientScript(initialSnapshot) {
   let modalEl = null;
   let menuRaf = 0;
   let sidebarRaf = 0;
+  let newChatRaf = 0;
   let applyingSidebar = false;
   let folderDrag = null;
   let suppressHeaderClickUntil = 0;
+  let pendingNewChatFolderId = '';
+  let newChatMenuEl = null;
+  let newChatPickerWasVisible = false;
+  let lastNewChatKnownIds = new Set();
+  let armedNewChat = null;
+  let armedCheckTimer = null;
+  let awaitingNewChatFolderTs = 0;
 
   function detectHostLocale() {
     const htmlLang = String(document.documentElement.lang || '').trim().toLowerCase();
@@ -306,6 +320,12 @@ export function buildInjectedClientScript(initialSnapshot) {
       ':has(> [data-testid="conversation-list-sidebar"]) { display: flex !important; flex-direction: column !important; }',
       ':has(> [data-testid="conversation-list-sidebar"]) > :not([data-testid="conversation-list-sidebar"]) { flex-shrink: 0 !important; }',
       '[data-testid="conversation-list-sidebar"] { flex: 1 1 0% !important; min-height: 0 !important; height: auto !important; overscroll-behavior: auto !important; }',
+      /* New Conversation No-Project folder picker */
+      '.cf-nc-trigger { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px 0 7px; margin-left: 2px; border: none; border-radius: 999px; background: transparent; color: var(--cf-muted); font: 400 13.5px/1 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; cursor: pointer; user-select: none; max-width: 196px; flex-shrink: 0; transition: background 100ms ease, color 100ms ease; }',
+      '.cf-nc-trigger:hover, .cf-nc-trigger.is-open { background: var(--cf-hover); color: var(--cf-text); }',
+      '.cf-nc-trigger.is-selected { color: var(--cf-text); }',
+      '.cf-nc-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }',
+      '.cf-nc-chev { display: inline-flex; flex-shrink: 0; opacity: 0.7; margin-left: -1px; }',
       /* Floating editor modal in main window */
       '.cf-fm-backdrop { position: fixed; inset: 0; z-index: 2147483100; background: rgba(0,0,0,0.34); display: flex; align-items: center; justify-content: center; padding: 16px; font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; }',
       '.cf-fm-card { width: 100%; max-width: 332px; background: var(--cf-bg); color: var(--cf-text); border: 1px solid var(--cf-border); border-radius: 18px; box-shadow: var(--cf-shadow); padding: 15px; display: flex; flex-direction: column; gap: 12px; }',
@@ -359,8 +379,9 @@ export function buildInjectedClientScript(initialSnapshot) {
     }
   }
 
-  function openFolderEditorModal(existing) {
+  function openFolderEditorModal(existing, opts = {}) {
     closeFolderMenu();
+    closeNewChatMenu();
     closeFolderModal();
     const colors = snapshot.colors || ['#1f2937', '#ef4444', '#c2410c', '#9a6b00', '#0f7b3a', '#0077f0', '#7c3aed', '#c44d82'];
     const icons = snapshot.icons || [];
@@ -458,6 +479,9 @@ export function buildInjectedClientScript(initialSnapshot) {
         applySidebarGrouping();
         callHost('updateFolder', { folderId: existing.id, name, color: pickedColor, icon: pickedIcon });
       } else {
+        if (opts && opts.selectForNewChat) {
+          awaitingNewChatFolderTs = Date.now();
+        }
         callHost('createFolder', { name, color: pickedColor, icon: pickedIcon });
       }
       closeFolderModal();
@@ -1122,6 +1146,318 @@ export function buildInjectedClientScript(initialSnapshot) {
     sidebarRaf = requestAnimationFrame(() => {
       sidebarRaf = 0;
       applySidebarGrouping();
+      checkArmedNewChat();
+    });
+  }
+
+  // ---- New Conversation (No Project) Folder Picker ----
+  function closeNewChatMenu() {
+    if (newChatMenuEl) {
+      newChatMenuEl.remove();
+      newChatMenuEl = null;
+    }
+    document.querySelectorAll('.cf-nc-trigger.is-open').forEach((b) => b.classList.remove('is-open'));
+  }
+
+  function collectStandaloneIds() {
+    const ids = new Set(snapshot.noProjectChatIds || []);
+    document.querySelectorAll('[data-sidebar-section-id="standalone"][data-sidebar-row-id]').forEach((row) => {
+      const id = row.getAttribute('data-sidebar-row-id');
+      if (id) ids.add(id);
+    });
+    return ids;
+  }
+
+  function clearArmedNewChat(clearPending) {
+    armedNewChat = null;
+    if (armedCheckTimer) {
+      clearInterval(armedCheckTimer);
+      armedCheckTimer = null;
+    }
+    if (clearPending) pendingNewChatFolderId = '';
+  }
+
+  function commitArmedNewChat(chatId) {
+    if (!armedNewChat || !chatId) return;
+    const folderId = armedNewChat.folderId;
+    clearArmedNewChat(true);
+    if (!(snapshot.folders || []).some((f) => f.id === folderId)) return;
+    snapshot.assignments = snapshot.assignments || {};
+    snapshot.assignments[chatId] = folderId;
+    if (!Array.isArray(snapshot.noProjectChatIds)) snapshot.noProjectChatIds = [];
+    if (!snapshot.noProjectChatIds.includes(chatId)) snapshot.noProjectChatIds.push(chatId);
+    applySidebarGrouping();
+    callHost('assign', { chatId, folderId });
+    scheduleHostRefresh();
+  }
+
+  function checkArmedNewChat() {
+    if (!armedNewChat || disposed) return;
+    if (Date.now() - armedNewChat.armedAt > 15000) {
+      clearArmedNewChat(!newChatPickerWasVisible);
+      return;
+    }
+    const pathMatch = String(location.pathname || '').match(/^\\/c\\/([^/?#]+)/);
+    if (pathMatch) {
+      const urlId = decodeURIComponent(pathMatch[1]);
+      const params = new URLSearchParams(location.search || '');
+      const proj = params.get('project') || '';
+      const isNoProjUrl = !proj || proj === 'outside-of-project';
+      if (armedNewChat.knownIds.has(urlId)) {
+        clearArmedNewChat(true);
+        return;
+      }
+      if (isNoProjUrl) {
+        commitArmedNewChat(urlId);
+        return;
+      }
+      clearArmedNewChat(true);
+      return;
+    }
+    const rows = document.querySelectorAll('[data-sidebar-section-id="standalone"][data-sidebar-row-id]');
+    for (const row of rows) {
+      const rid = row.getAttribute('data-sidebar-row-id') || '';
+      if (rid && !armedNewChat.knownIds.has(rid)) {
+        commitArmedNewChat(rid);
+        return;
+      }
+    }
+  }
+
+  function armNewChatAssignment() {
+    if (!pendingNewChatFolderId) return;
+    if (!(snapshot.folders || []).some((f) => f.id === pendingNewChatFolderId)) {
+      pendingNewChatFolderId = '';
+      return;
+    }
+    const known = lastNewChatKnownIds.size ? new Set(lastNewChatKnownIds) : collectStandaloneIds();
+    armedNewChat = {
+      folderId: pendingNewChatFolderId,
+      knownIds: known,
+      armedAt: Date.now(),
+    };
+    if (!armedCheckTimer) {
+      armedCheckTimer = setInterval(checkArmedNewChat, 200);
+    }
+    checkArmedNewChat();
+  }
+
+  function openNewChatFolderMenu(anchor) {
+    if (newChatMenuEl) {
+      closeNewChatMenu();
+      return;
+    }
+    closeFolderMenu();
+    closeSubmenu();
+    anchor.classList.add('is-open');
+
+    const menu = document.createElement('div');
+    menu.className = 'cf-nm-submenu cf-nc-menu';
+    applyThemeVars(menu);
+    menu.addEventListener('pointerdown', (e) => e.stopPropagation());
+    menu.addEventListener('click', (e) => e.stopPropagation());
+
+    const head = document.createElement('div');
+    head.className = 'cf-nm-head';
+    head.textContent = t('pickFolderTitle');
+    menu.appendChild(head);
+
+    const makeCheckSvg = (color) => {
+      const chk = document.createElementNS(SVG_NS, 'svg');
+      chk.setAttribute('viewBox', '0 0 24 24');
+      chk.setAttribute('width', '14');
+      chk.setAttribute('height', '14');
+      chk.setAttribute('fill', 'none');
+      chk.setAttribute('stroke', color || 'currentColor');
+      chk.setAttribute('stroke-width', '2.4');
+      chk.setAttribute('stroke-linecap', 'round');
+      chk.setAttribute('stroke-linejoin', 'round');
+      const p = document.createElementNS(SVG_NS, 'path');
+      p.setAttribute('d', 'M20 6 9 17l-5-5');
+      chk.appendChild(p);
+      return chk;
+    };
+
+    const noneBtn = document.createElement('button');
+    noneBtn.type = 'button';
+    noneBtn.className = 'cf-nm-item';
+    const noneLbl = document.createElement('span');
+    noneLbl.className = 'cf-nm-label';
+    noneLbl.textContent = t('noFolderOption');
+    noneBtn.appendChild(noneLbl);
+    if (!pendingNewChatFolderId) noneBtn.appendChild(makeCheckSvg('var(--cf-muted)'));
+    noneBtn.addEventListener('click', () => {
+      pendingNewChatFolderId = '';
+      clearArmedNewChat(false);
+      closeNewChatMenu();
+      syncNewChatFolderPicker();
+    });
+    menu.appendChild(noneBtn);
+
+    const folders = snapshot.folders || [];
+    if (folders.length > 0) {
+      const sep1 = document.createElement('div');
+      sep1.className = 'cf-nm-sep';
+      menu.appendChild(sep1);
+      for (const f of folders) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'cf-nm-item';
+        btn.appendChild(makeBadge(f.icon || 'folder', f.color, 20));
+        const lbl = document.createElement('span');
+        lbl.className = 'cf-nm-label';
+        lbl.textContent = f.name;
+        btn.appendChild(lbl);
+        if (f.id === pendingNewChatFolderId) btn.appendChild(makeCheckSvg(displayColor(f.color)));
+        btn.addEventListener('click', () => {
+          pendingNewChatFolderId = f.id;
+          clearArmedNewChat(false);
+          lastNewChatKnownIds = collectStandaloneIds();
+          closeNewChatMenu();
+          syncNewChatFolderPicker();
+        });
+        menu.appendChild(btn);
+      }
+    }
+
+    const sep2 = document.createElement('div');
+    sep2.className = 'cf-nm-sep';
+    menu.appendChild(sep2);
+
+    const newBtn = document.createElement('button');
+    newBtn.type = 'button';
+    newBtn.className = 'cf-nm-item';
+    const plusIc = makeUiSvg([
+      'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z',
+      'M12 10v6',
+      'M9 13h6',
+    ], 14);
+    plusIc.style.opacity = '0.85';
+    newBtn.appendChild(plusIc);
+    const nLbl = document.createElement('span');
+    nLbl.className = 'cf-nm-label';
+    nLbl.textContent = t('newFolder');
+    newBtn.appendChild(nLbl);
+    newBtn.addEventListener('click', () => {
+      closeNewChatMenu();
+      openFolderEditorModal(null, { selectForNewChat: true });
+    });
+    menu.appendChild(newBtn);
+
+    document.body.appendChild(menu);
+    const ar = anchor.getBoundingClientRect();
+    const mr = menu.getBoundingClientRect();
+    let left = ar.left;
+    if (left + mr.width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - mr.width - 8);
+    let top = ar.bottom + 6;
+    if (top + mr.height > window.innerHeight - 8) {
+      top = Math.max(8, ar.top - mr.height - 6);
+    }
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+    newChatMenuEl = menu;
+  }
+
+  function syncNewChatFolderPicker() {
+    if (disposed) return;
+    if (pendingNewChatFolderId && !(snapshot.folders || []).some((f) => f.id === pendingNewChatFolderId)) {
+      pendingNewChatFolderId = '';
+    }
+
+    const triggers = Array.from(document.querySelectorAll('[data-testid="project-selector-trigger"]'));
+    let activeTrigger = null;
+    for (const tr of triggers) {
+      if (tr.closest('[role="dialog"]')) continue;
+      if (!tr.closest('.surface-composer, [data-testid="agent-input-box"], [data-testid="chat-composer"]')) continue;
+      if (tr.getAttribute('data-project-selection') === 'standalone') {
+        activeTrigger = tr;
+        break;
+      }
+    }
+
+    if (!activeTrigger || !activeTrigger.parentElement) {
+      document.querySelectorAll('.cf-nc-trigger').forEach((n) => n.remove());
+      closeNewChatMenu();
+      if (newChatPickerWasVisible) {
+        newChatPickerWasVisible = false;
+        const switchedToProject = triggers.some((tr) => {
+          if (tr.closest('[role="dialog"]')) return false;
+          if (!tr.closest('.surface-composer, [data-testid="agent-input-box"], [data-testid="chat-composer"]')) return false;
+          const sel = tr.getAttribute('data-project-selection');
+          return sel && sel !== 'standalone';
+        });
+        if (switchedToProject) {
+          clearArmedNewChat(true);
+        } else if (pendingNewChatFolderId && !armedNewChat) {
+          armNewChatAssignment();
+        }
+      }
+      checkArmedNewChat();
+      return;
+    }
+
+    newChatPickerWasVisible = true;
+    if (!armedNewChat) {
+      lastNewChatKnownIds = collectStandaloneIds();
+    }
+
+    const hostWrap = activeTrigger.parentElement;
+    document.querySelectorAll('.cf-nc-trigger').forEach((n) => {
+      if (n.parentElement !== hostWrap) n.remove();
+    });
+
+    let btn = hostWrap.querySelector(':scope > .cf-nc-trigger');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cf-nc-trigger';
+      btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openNewChatFolderMenu(btn);
+      });
+      activeTrigger.insertAdjacentElement('afterend', btn);
+    }
+
+    applyThemeVars(btn);
+    const chosen = (snapshot.folders || []).find((f) => f.id === pendingNewChatFolderId) || null;
+    btn.classList.toggle('is-selected', Boolean(chosen));
+    const sig = [
+      chosen ? chosen.id : '',
+      chosen ? chosen.name : '',
+      chosen ? chosen.icon : '',
+      chosen ? chosen.color : '',
+      detectHostLocale(),
+      detectDark() ? 'd' : 'l',
+    ].join('|');
+
+    if (btn.dataset.cfSig !== sig) {
+      btn.dataset.cfSig = sig;
+      btn.textContent = '';
+      if (chosen) {
+        btn.appendChild(makeBadge(chosen.icon || 'folder', chosen.color, 18));
+      } else {
+        const ic = makeIconSvg('folder', 'currentColor', 15, 1.85);
+        ic.style.opacity = '0.85';
+        btn.appendChild(ic);
+      }
+      const lbl = document.createElement('span');
+      lbl.className = 'cf-nc-label';
+      lbl.textContent = chosen ? chosen.name : t('pickFolder');
+      btn.appendChild(lbl);
+      const chev = document.createElement('span');
+      chev.className = 'cf-nc-chev';
+      chev.appendChild(makeUiSvg(['M6 9l6 6 6-6'], 13));
+      btn.appendChild(chev);
+    }
+  }
+
+  function scheduleNewChatSync() {
+    if (newChatRaf || disposed) return;
+    newChatRaf = requestAnimationFrame(() => {
+      newChatRaf = 0;
+      syncNewChatFolderPicker();
     });
   }
 
@@ -1547,6 +1883,12 @@ export function buildInjectedClientScript(initialSnapshot) {
   function onClickCapture(e) {
     const el = e.target;
     if (!el || typeof el.closest !== 'function') return;
+    if (pendingNewChatFolderId && newChatPickerWasVisible && !el.closest('.cf-nc-trigger, .cf-nc-menu')) {
+      const sendBtn = el.closest('[data-testid*="send"], button[type="submit"], [aria-label*="Send" i], [aria-label*="发送"]');
+      if (sendBtn && sendBtn.closest('.surface-composer, [data-testid="agent-input-box"], [data-testid="chat-composer"]')) {
+        armNewChatAssignment();
+      }
+    }
     const header = el.closest('.cf-sb-header');
     if (!header) return;
     e.preventDefault();
@@ -1619,9 +1961,12 @@ export function buildInjectedClientScript(initialSnapshot) {
   function onPointerDown(e) {
     const el = e.target;
     if (modalEl && el && modalEl.contains(el)) return;
+    if (newChatMenuEl && el && newChatMenuEl.contains(el)) return;
+    if (el && el.closest && el.closest('.cf-nc-trigger')) return;
     if (folderMenuEl && el && folderMenuEl.contains(el)) return;
     if (submenuEl && el && submenuEl.contains(el)) return;
     if (el && el.closest && el.closest('.cf-nm-wrap')) return;
+    if (newChatMenuEl) closeNewChatMenu();
     if (folderMenuEl) closeFolderMenu();
     if (submenuEl) closeSubmenu();
 
@@ -1650,6 +1995,7 @@ export function buildInjectedClientScript(initialSnapshot) {
 
   function onWindowBlur() {
     if (folderDrag) finishFolderDrag(false);
+    closeNewChatMenu();
     closeFolderMenu();
     closeSubmenu();
   }
@@ -1663,8 +2009,22 @@ export function buildInjectedClientScript(initialSnapshot) {
   }
 
   function onKeyDown(e) {
+    if (
+      e.key === 'Enter' &&
+      !e.shiftKey &&
+      !e.isComposing &&
+      pendingNewChatFolderId &&
+      newChatPickerWasVisible &&
+      e.target &&
+      typeof e.target.closest === 'function' &&
+      e.target.closest('.surface-composer, [data-testid="agent-input-box"], [data-testid="chat-composer"]') &&
+      (e.target.textContent || e.target.value || '').trim().length > 0
+    ) {
+      armNewChatAssignment();
+    }
     if (e.key === 'Escape') {
       if (folderDrag) finishFolderDrag(false);
+      if (newChatMenuEl) closeNewChatMenu();
       if (modalEl) closeFolderModal();
       if (folderMenuEl) closeFolderMenu();
       if (submenuEl) closeSubmenu();
@@ -1675,15 +2035,21 @@ export function buildInjectedClientScript(initialSnapshot) {
     if (applyingSidebar) return;
     let needMenu = false;
     let needSidebar = false;
+    let needNewChat = false;
     for (const m of muts) {
       if (m.type === 'attributes') {
         if (m.target === document.documentElement) {
           reportLocaleIfChanged();
           needSidebar = true;
+          needNewChat = true;
           continue;
         }
         const el = m.target;
         if (el && el.nodeType === 1) {
+          if (m.attributeName === 'data-project-selection') {
+            needNewChat = true;
+            continue;
+          }
           if (m.attributeName === 'data-pinned') {
             needSidebar = true;
             continue;
@@ -1718,12 +2084,21 @@ export function buildInjectedClientScript(initialSnapshot) {
           if (
             n.classList?.contains('cf-sb-header') ||
             n.classList?.contains('cf-sb-drop-line') ||
+            n.classList?.contains('cf-nc-trigger') ||
+            n.classList?.contains('cf-nc-menu') ||
             n.classList?.contains('cf-nm-wrap') ||
             n.classList?.contains('cf-nm-submenu') ||
             n.classList?.contains('cf-fm-backdrop')
           ) continue;
           if (n.dataset?.sidebarSectionId === 'standalone' || (n.querySelector && n.querySelector('[data-sidebar-section-id="standalone"]'))) {
             needSidebar = true;
+          }
+          if (
+            n.getAttribute?.('data-testid') === 'project-selector-trigger' ||
+            (n.querySelector && n.querySelector('[data-testid="project-selector-trigger"]')) ||
+            armedNewChat
+          ) {
+            needNewChat = true;
           }
           if (document.querySelector(MARKER_SELECTOR) || submenuEl) {
             needMenu = true;
@@ -1734,11 +2109,15 @@ export function buildInjectedClientScript(initialSnapshot) {
           if (targetEl && targetEl.nodeType === 1 && targetEl.querySelector && targetEl.querySelector('[data-section-id="standalone"]')) {
             needSidebar = true;
           }
+          if (newChatPickerWasVisible || armedNewChat) {
+            needNewChat = true;
+          }
         }
       }
     }
     if (needMenu) scheduleMenuSync();
     if (needSidebar) scheduleSidebarSync();
+    if (needNewChat) scheduleNewChatSync();
   });
 
   injectStyles();
@@ -1760,18 +2139,29 @@ export function buildInjectedClientScript(initialSnapshot) {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['data-collapsed', 'style', 'data-pinned'],
+    attributeFilter: ['data-collapsed', 'style', 'data-pinned', 'data-project-selection'],
   });
 
   reportLocaleIfChanged();
   applySidebarGrouping();
+  syncNewChatFolderPicker();
 
   window.__CHAT_FOLDERS_MENU_BRIDGE__ = {
     updateSnapshot(next) {
       snapshot = next || snapshot;
+      if (
+        awaitingNewChatFolderTs &&
+        Date.now() - awaitingNewChatFolderTs < 5000 &&
+        snapshot.lastCreatedFolderId &&
+        (snapshot.folders || []).some((f) => f.id === snapshot.lastCreatedFolderId)
+      ) {
+        pendingNewChatFolderId = snapshot.lastCreatedFolderId;
+        awaitingNewChatFolderTs = 0;
+      }
       reportLocaleIfChanged();
       scheduleMenuSync();
       scheduleSidebarSync();
+      scheduleNewChatSync();
     },
     getLocale() {
       return detectHostLocale();
@@ -1779,7 +2169,9 @@ export function buildInjectedClientScript(initialSnapshot) {
     dispose() {
       disposed = true;
       clearTimeout(refreshTimer);
+      clearArmedNewChat(true);
       finishFolderDrag(false);
+      closeNewChatMenu();
       closeSubmenu();
       closeFolderMenu();
       closeFolderModal();
@@ -1794,7 +2186,7 @@ export function buildInjectedClientScript(initialSnapshot) {
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('scroll', onSidebarScroll, true);
       window.removeEventListener('blur', onWindowBlur);
-      document.querySelectorAll('.cf-nm-wrap').forEach((n) => n.remove());
+      document.querySelectorAll('.cf-nm-wrap, .cf-nc-trigger').forEach((n) => n.remove());
       clearSidebarGrouping();
       restoreStandaloneChatDrag();
       const st = document.getElementById('cf-native-menu-styles');

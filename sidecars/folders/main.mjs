@@ -41,6 +41,7 @@ export function createService(options = {}) {
   let stateVersion = 1;
   let hostLocale = 'en';
   let lastProjectChatIds = [];
+  let lastCreatedFolderId = '';
   let onStateChange = typeof options.onStateChange === 'function' ? options.onStateChange : null;
 
   function setOnStateChange(fn) {
@@ -56,6 +57,7 @@ export function createService(options = {}) {
       chats: s.cachedChats,
       noProjectChatIds: s.cachedChats.map((c) => c.id),
       projectChatIds: lastProjectChatIds,
+      lastCreatedFolderId,
       colors: FOLDER_COLORS,
       icons: FOLDER_ICONS,
     };
@@ -113,6 +115,7 @@ export function createService(options = {}) {
       switch (pathname) {
         case '/api/folder/create': {
           const folder = store.createFolder(data?.name, data?.color, data?.icon);
+          lastCreatedFolderId = folder.id;
           notifyChanged();
           return { ...(await buildState(activeId)), createdFolderId: folder.id };
         }
@@ -196,12 +199,14 @@ export function createService(options = {}) {
       return;
     }
     if (action === 'createFolder') {
-      store.createFolder(payload.name, payload.color, payload.icon || 'folder');
+      const folder = store.createFolder(payload.name, payload.color, payload.icon || 'folder');
+      lastCreatedFolderId = folder.id;
       notifyChanged();
       return;
     }
     if (action === 'createAndAssign') {
       const folder = store.createFolder(payload.name, payload.color, payload.icon || 'folder');
+      lastCreatedFolderId = folder.id;
       if (payload.chatId) {
         store.assignChat(payload.chatId, folder.id);
       }
