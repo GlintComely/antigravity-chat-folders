@@ -3,8 +3,10 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { startCdpBridge } from './cdp-bridge.mjs';
+import { FOLDER_COLORS, FOLDER_ICONS } from './icons.mjs';
 import { listLiveConversations } from './ls-client.mjs';
-import { FOLDER_COLORS, FolderStore } from './store.mjs';
+import { FolderStore } from './store.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = join(__dirname, 'web');
@@ -36,32 +38,69 @@ function isLoopbackHost(host) {
 export function createService(options = {}) {
   const store = new FolderStore(options.dataDir);
   const fetchConvs = options.listConversations || listLiveConversations;
+  let stateVersion = 1;
+  let lastProjectChatIds = [];
+  let onStateChange = typeof options.onStateChange === 'function' ? options.onStateChange : null;
+
+  function setOnStateChange(fn) {
+    onStateChange = typeof fn === 'function' ? fn : null;
+  }
+
+  function buildCdpSnapshot() {
+    const s = store.getState();
+    return {
+      folders: s.folders,
+      assignments: s.assignments,
+      noProjectChatIds: s.cachedChats.map((c) => c.id),
+      projectChatIds: lastProjectChatIds,
+      colors: FOLDER_COLORS,
+      icons: FOLDER_ICONS,
+    };
+  }
+
+  function notifyChanged() {
+    stateVersion++;
+    if (onStateChange) {
+      Promise.resolve(onStateChange(buildCdpSnapshot())).catch(() => { });
+    }
+  }
 
   async function buildState(activeConversationId = '') {
     const live = await fetchConvs();
     if (live.ok) {
       store.syncCachedChats(live.conversations);
+      lastProjectChatIds = Array.isArray(live.projectChatIds) ? live.projectChatIds : [];
     }
     const s = store.getState();
     const chats = live.ok ? live.conversations : s.cachedChats;
     return {
       ok: true,
+      version: stateVersion,
       connected: live.ok,
       connectionNote: live.ok ? '' : (live.reason || 'offline'),
       dataFilePath: store.filePath,
       colors: FOLDER_COLORS,
+      icons: FOLDER_ICONS,
       activeConversationId: typeof activeConversationId === 'string' ? activeConversationId : '',
       unclassifiedCollapsed: s.unclassifiedCollapsed,
       folders: s.folders,
       assignments: s.assignments,
       chats,
+      excludedProjectCount: lastProjectChatIds.length,
     };
   }
 
   async function dispatch(pathname, method, data = {}) {
     const activeId = typeof data?.activeConversationId === 'string' ? data.activeConversationId : '';
+    if (method === 'GET' && pathname === '/api/version') {
+      return { ok: true, version: stateVersion };
+    }
     if (method === 'GET' && pathname === '/api/state') {
-      return await buildState(activeId);
+      const st = await buildState(activeId);
+      if (onStateChange) {
+        Promise.resolve(onStateChange(buildCdpSnapshot())).catch(() => { });
+      }
+      return st;
     }
     if (method === 'GET' && pathname === '/api/export') {
       return { ok: true, backup: store.exportBackup() };
@@ -69,33 +108,42 @@ export function createService(options = {}) {
     if (method === 'POST') {
       switch (pathname) {
         case '/api/folder/create': {
-          const folder = store.createFolder(data?.name, data?.color);
+          const folder = store.createFolder(data?.name, data?.color, data?.icon);
+          notifyChanged();
           return { ...(await buildState(activeId)), createdFolderId: folder.id };
         }
         case '/api/folder/update':
           store.updateFolder(String(data?.folderId || ''), {
             name: data?.name,
             color: data?.color,
+            icon: data?.icon,
             collapsed: data?.collapsed,
           });
+          notifyChanged();
           return await buildState(activeId);
         case '/api/folder/reorder':
           store.reorderFolders(data?.orderedIds);
+          notifyChanged();
           return await buildState(activeId);
         case '/api/folder/delete':
           store.deleteFolder(String(data?.folderId || ''));
+          notifyChanged();
           return await buildState(activeId);
         case '/api/chat/assign':
           store.assignChat(data?.chatId, data?.folderId ?? '');
+          notifyChanged();
           return await buildState(activeId);
         case '/api/folder/add-chats':
           store.addChatsToFolder(String(data?.folderId || ''), data?.chatIds || []);
+          notifyChanged();
           return await buildState(activeId);
         case '/api/ui/unclassified':
           store.setUnclassifiedCollapsed(Boolean(data?.collapsed));
+          notifyChanged();
           return await buildState(activeId);
         case '/api/import':
           store.importBackup(data?.data, data?.mode === 'replace' ? 'replace' : 'merge');
+          notifyChanged();
           return await buildState(activeId);
         default:
           break;
@@ -104,23 +152,37 @@ export function createService(options = {}) {
     throw new Error(`未知接口: ${method} ${pathname}`);
   }
 
-  return { store, buildState, dispatch };
+  async function handleCdpAction(action, payload = {}) {
+    if (action === 'assign') {
+      store.assignChat(payload.chatId, payload.folderId ?? '');
+      notifyChanged();
+      return;
+    }
+    if (action === 'createAndAssign') {
+      const folder = store.createFolder(payload.name, payload.color, payload.icon || 'folder');
+      if (payload.chatId) {
+        store.assignChat(payload.chatId, folder.id);
+      }
+      notifyChanged();
+    }
+  }
+
+  return { store, buildState, buildCdpSnapshot, dispatch, handleCdpAction, setOnStateChange };
 }
 
 async function startWithSidecarSdk(service) {
   const { Response, SidecarApp } = await import('sidecar_sdk');
   const app = new SidecarApp();
 
-  const htmlHandler = () =>
+  app.page('/', () =>
     new Response(readWebAsset('index.html'), {
       contentType: 'text/html; charset=utf-8',
       headers: NO_STORE,
-    });
-
-  app.page('/', htmlHandler);
+    }));
   app.api('/styles.css', () => new Response(readWebAsset('styles.css'), { contentType: 'text/css; charset=utf-8', headers: NO_STORE }), 'GET');
   app.api('/app.js', () => new Response(readWebAsset('app.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_STORE }), 'GET');
 
+  app.api('/api/version', (data) => service.dispatch('/api/version', 'GET', data || {}), 'GET');
   app.api('/api/state', (data) => service.dispatch('/api/state', 'GET', data || {}), 'GET');
   app.api('/api/export', (data) => service.dispatch('/api/export', 'GET', data || {}), 'GET');
 
@@ -145,7 +207,24 @@ async function startWithSidecarSdk(service) {
   }
 
   await app.run();
-  return { close: () => app.close?.() };
+
+  // Warm state cache once before injecting native right-click menu bridge
+  await service.buildState('').catch(() => { });
+  const cdp = startCdpBridge({
+    getSnapshot: async () => {
+      await service.buildState('').catch(() => { });
+      return service.buildCdpSnapshot();
+    },
+    onAction: service.handleCdpAction,
+  });
+  service.setOnStateChange((snap) => cdp.pushSnapshot(snap));
+
+  return {
+    close: () => {
+      cdp.stop();
+      return app.close?.();
+    },
+  };
 }
 
 export async function startStandalone(service, port = 0) {

@@ -2,19 +2,12 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { FOLDER_COLORS, VALID_ICON_IDS } from './icons.mjs';
 
-export const FOLDER_COLORS = Object.freeze([
-  '#3b82f6', // 蓝
-  '#6366f1', // 靛
-  '#10b981', // 绿
-  '#f59e0b', // 琥珀
-  '#ef4444', // 红
-  '#8b5cf6', // 紫
-  '#06b6d4', // 青
-  '#64748b', // 灰
-]);
+export { FOLDER_COLORS };
 
-const DEFAULT_COLOR = FOLDER_COLORS[0];
+const DEFAULT_COLOR = FOLDER_COLORS[5]; // #0077f0
+const DEFAULT_ICON = 'folder';
 const MAX_FOLDER_NAME = 48;
 const MAX_CACHED_CHATS = 1000;
 
@@ -33,18 +26,32 @@ function normalizeColor(value) {
   return DEFAULT_COLOR;
 }
 
+function normalizeIcon(value) {
+  if (typeof value !== 'string') return DEFAULT_ICON;
+  const id = value.trim().toLowerCase();
+  return VALID_ICON_IDS.has(id) ? id : DEFAULT_ICON;
+}
+
 function normalizeName(value) {
   if (typeof value !== 'string') return '';
   return value.trim().replace(/\s+/g, ' ').slice(0, MAX_FOLDER_NAME);
+}
+
+function isNoProjectId(projectId) {
+  const pid = typeof projectId === 'string' ? projectId.trim() : '';
+  return !pid || pid === 'outside-of-project';
 }
 
 function sanitizeChat(chat) {
   if (!chat || typeof chat !== 'object') return null;
   const id = typeof chat.id === 'string' ? chat.id.trim() : '';
   if (!id) return null;
+  const projectId = typeof chat.projectId === 'string' ? chat.projectId.trim() : '';
+  if (!isNoProjectId(projectId)) return null;
   return {
     id,
     title: typeof chat.title === 'string' && chat.title.trim() ? chat.title.trim() : id.slice(0, 8),
+    projectId: projectId || 'outside-of-project',
     updateTime: typeof chat.updateTime === 'string' ? chat.updateTime : '',
     runState: typeof chat.runState === 'string' ? chat.runState : 'RUN_STATE_IDLE',
   };
@@ -52,7 +59,7 @@ function sanitizeChat(chat) {
 
 function emptyState() {
   return {
-    version: 1,
+    version: 2,
     unclassifiedCollapsed: false,
     folders: [],
     assignments: {},
@@ -75,6 +82,7 @@ function normalizeState(raw) {
         id,
         name,
         color: normalizeColor(item.color),
+        icon: normalizeIcon(item.icon),
         collapsed: Boolean(item.collapsed),
       });
     }
@@ -102,7 +110,7 @@ function normalizeState(raw) {
   }
 
   return {
-    version: 1,
+    version: 2,
     unclassifiedCollapsed: Boolean(raw.unclassifiedCollapsed),
     folders,
     assignments,
@@ -124,7 +132,6 @@ export class FolderStore {
       const parsed = JSON.parse(text);
       return normalizeState(parsed);
     } catch {
-      // Preserve unreadable file for manual recovery instead of silently destroying it
       try {
         const bak = `${this.filePath}.corrupt-${Date.now()}.bak`;
         copyFileSync(this.filePath, bak);
@@ -143,7 +150,7 @@ export class FolderStore {
 
   getState() {
     return {
-      version: 1,
+      version: 2,
       unclassifiedCollapsed: this._state.unclassifiedCollapsed,
       folders: this._state.folders.map((f) => ({ ...f })),
       assignments: { ...this._state.assignments },
@@ -151,7 +158,7 @@ export class FolderStore {
     };
   }
 
-  createFolder(name, color) {
+  createFolder(name, color, icon = DEFAULT_ICON) {
     const cleanName = normalizeName(name);
     if (!cleanName) throw new Error('文件夹名称不能为空');
     const id = `f_${randomBytes(6).toString('hex')}`;
@@ -159,6 +166,7 @@ export class FolderStore {
       id,
       name: cleanName,
       color: normalizeColor(color),
+      icon: normalizeIcon(icon),
       collapsed: false,
     };
     this._state.folders.push(folder);
@@ -176,6 +184,9 @@ export class FolderStore {
     }
     if (patch.color !== undefined) {
       folder.color = normalizeColor(patch.color);
+    }
+    if (patch.icon !== undefined) {
+      folder.icon = normalizeIcon(patch.icon);
     }
     if (typeof patch.collapsed === 'boolean') {
       folder.collapsed = patch.collapsed;
@@ -206,7 +217,6 @@ export class FolderStore {
     const idx = this._state.folders.findIndex((f) => f.id === folderId);
     if (idx < 0) throw new Error('文件夹不存在');
     this._state.folders.splice(idx, 1);
-    // Unassign chats only — never delete or archive conversations
     for (const [chatId, assignedId] of Object.entries(this._state.assignments)) {
       if (assignedId === folderId) {
         delete this._state.assignments[chatId];
@@ -261,9 +271,7 @@ export class FolderStore {
       cleaned.push(item);
       if (cleaned.length >= MAX_CACHED_CHATS) break;
     }
-    const prevJson = JSON.stringify(this._state.cachedChats);
-    const nextJson = JSON.stringify(cleaned);
-    if (prevJson !== nextJson) {
+    if (JSON.stringify(this._state.cachedChats) !== JSON.stringify(cleaned)) {
       this._state.cachedChats = cleaned;
       this._save();
     }
@@ -271,7 +279,7 @@ export class FolderStore {
 
   exportBackup() {
     return {
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       unclassifiedCollapsed: this._state.unclassifiedCollapsed,
       folders: this._state.folders.map((f) => ({ ...f })),
@@ -299,7 +307,6 @@ export class FolderStore {
       return;
     }
 
-    // Merge mode: preserve existing folders, remap colliding names if IDs differ
     const idMap = new Map();
     const existingById = new Map(this._state.folders.map((f) => [f.id, f]));
     const existingByName = new Map(this._state.folders.map((f) => [f.name.toLowerCase(), f]));
